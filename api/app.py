@@ -16,6 +16,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 BUCKET = os.environ.get("BUCKET", "")
@@ -34,7 +35,11 @@ _s3 = None
 def s3():
     global _s3
     if _s3 is None:
-        _s3 = boto3.client("s3")
+        # Regional endpoint: the global one 307-redirects for new non-us-east-1 buckets, and that
+        # redirect has no CORS headers, so browser uploads fail with "Failed to fetch".
+        region = os.environ.get("AWS_REGION")   # always set on Lambda
+        _s3 = boto3.client("s3", endpoint_url=f"https://s3.{region}.amazonaws.com" if region else None,
+                           config=Config(s3={"addressing_style": "virtual"}))
     return _s3
 
 

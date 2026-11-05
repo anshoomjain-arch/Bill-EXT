@@ -113,3 +113,12 @@ def test_finished_and_old_uploads_do_not_count(fake):
 
 def test_unknown_route(fake):
     assert call("DELETE /jobs")[0] == 404
+
+
+def test_upload_url_is_regional(monkeypatch):
+    """Global s3.amazonaws.com 307-redirects new non-us-east-1 buckets without CORS -> browser 'Failed to fetch'."""
+    for k, v in (("AWS_REGION", "ap-southeast-2"), ("AWS_ACCESS_KEY_ID", "AKIAFAKE"), ("AWS_SECRET_ACCESS_KEY", "fake")):
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(api, "_s3", None)
+    url = api.s3().generate_presigned_post("bills-bucket", "uploads/x.png")["url"]
+    assert url == "https://bills-bucket.s3.ap-southeast-2.amazonaws.com/"
