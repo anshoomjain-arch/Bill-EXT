@@ -173,3 +173,65 @@ def test_handler_writes_result_with_tokens(monkeypatch):
     bad = json.loads(s3.objects["b", "results/j2.json"])
     assert ok["status"] == "done" and ok["result"]["llm"]["output_tokens"] == 2
     assert bad["status"] == "error" and "JSON" in bad["error"]
+
+
+# ---------------------------------------------------------------- pipeline 3: self-hosted LLM
+class FakeServer:
+    """Stands in for urllib.request.urlopen talking to an OpenAI-compatible server behind ngrok."""
+    def __init__(self, answer=None, error=None):
+        self.answer, self.error, self.requests = answer, error, []
+
+    def __call__(self, req, timeout=None):
+        self.requests.append(req)
+        if self.error:
+            raise self.error
+        body = {"data": [{"id": "qwen3-vl"}]} if req.full_url.endswith("/v1/models") else {
+            "choices": [{"message": {"content": self.answer}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5100, "completion_tokens": 1300, "total_tokens": 6400}}
+        return io.BytesIO(json.dumps(body).encode())
+
+
+@pytest.fixture
+def self_hosted(monkeypatch):
+    monkeypatch.setattr(q, "LLM_BASE_URL", "https://llm.example.ngrok-free.dev")
+    monkeypatch.setattr(q, "LLM_API_KEY", "sk-test")
+    monkeypatch.setattr(q, "MODEL_ID", "qwen3-vl")
+    def use(server):
+        monkeypatch.setattr("urllib.request.urlopen", server)
+        return server
+    return use
+
+
+def test_self_hosted_llm_gets_same_prompt_and_bearer_key(rows, messy_answer, expected, self_hosted):
+    server = self_hosted(FakeServer(messy_answer))
+    out = q.extract_with_qwen(rows, votes=1)
+    assert {f["field"]: f["value"] for f in out["fields"]} == expected_display(expected)
+    req = server.requests[0]
+    assert req.full_url == "https://llm.example.ngrok-free.dev/v1/chat/completions"
+    assert req.get_header("Authorization") == "Bearer sk-test"
+    sent = json.loads(req.data)
+    assert sent["model"] == "qwen3-vl" and sent["temperature"] == 0
+    assert sent["messages"][1]["content"] == q.build_prompt(rows)
+    llm = out["llm"]
+    assert (llm["model_id"], llm["input_tokens"], llm["output_tokens"], llm["calls"]) == ("qwen3-vl", 5100, 1300, 1)
+
+
+def test_offline_ngrok_tunnel_gives_clear_error(self_hosted):
+    import urllib.error
+    page = io.BytesIO(b"<html>... ERR_NGROK_3200 ...</html>")
+    self_hosted(FakeServer(error=urllib.error.HTTPError("u", 404, "Not Found", {}, page)))
+    with pytest.raises(RuntimeError, match="offline"):
+        q.check_llm()
+
+
+def test_rejected_key_gives_clear_error(self_hosted):
+    import urllib.error
+    self_hosted(FakeServer(error=urllib.error.HTTPError("u", 401, "Unauthorized", {}, io.BytesIO(b""))))
+    with pytest.raises(RuntimeError, match="refused the API key"):
+        q.check_llm()
+
+
+def test_check_llm_does_nothing_for_bedrock(monkeypatch):
+    monkeypatch.setattr(q, "LLM_BASE_URL", "")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("no HTTP call expected"))
+    q.check_llm()

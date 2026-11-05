@@ -21,6 +21,24 @@ Parameters:
     Type: String
     Default: ap-southeast-2
     Description: Region the Bedrock model is called in
+  # pipeline 3 (stack bill-ocr-demo-local): same template, LLM on your own server instead of Bedrock
+  LlmBaseUrl:
+    Type: String
+    Default: ""
+    Description: Self-hosted OpenAI-compatible server, e.g. https://name.ngrok-free.dev. Empty = Bedrock
+  LlmModel:
+    Type: String
+    Default: ""
+    Description: Model name on that server, e.g. qwen3-vl
+  LlmApiKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Bearer token for that server (hidden in CloudFormation)
+  LlmVotes:
+    Type: Number
+    Default: 3
+    Description: Parallel LLM calls per bill, majority vote per field (1 is kinder to a single GPU)
 
 Globals:
   Function:
@@ -65,6 +83,10 @@ Resources:
           RESULTS_PREFIX: results/
           QWEN_MODEL_ID: !Ref QwenModelId
           BEDROCK_REGION: !Ref BedrockRegion
+          LLM_BASE_URL: !Ref LlmBaseUrl
+          LLM_MODEL: !Ref LlmModel
+          LLM_API_KEY: !Ref LlmApiKey
+          QWEN_VOTES: !Ref LlmVotes
       Policies:
         # bucket referenced by name, not !Ref, to avoid a bucket <-> function circular dependency
         - S3ReadPolicy: {BucketName: !Sub "${AWS::StackName}-bills-${AWS::AccountId}"}

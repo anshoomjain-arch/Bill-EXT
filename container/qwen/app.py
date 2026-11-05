@@ -16,7 +16,7 @@ import time
 from urllib.parse import unquote_plus
 
 from billocr.ocr import load_image, run_ocr
-from pipeline2.qwen_extract import extract_with_qwen
+from pipeline2.qwen_extract import check_llm, extract_with_qwen
 
 RESULTS_PREFIX = os.environ.get("RESULTS_PREFIX", "results/")
 MAX_BYTES = 10 * 1024 * 1024
@@ -33,6 +33,7 @@ def s3():
 
 
 def process(data):
+    check_llm()   # pipeline 3 only: don't spend minutes on OCR if the self-hosted LLM is offline
     started = time.time()
     img = load_image(data)
     rows = run_ocr(img)

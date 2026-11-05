@@ -39,3 +39,23 @@ confirm_changeset = true
 resolve_s3 = true
 image_repositories = ["QwenOcrFunction=ACCOUNT_ID.dkr.ecr.ap-southeast-2.amazonaws.com/billocrdemo-qwen"]
 parameter_overrides = "OcrMemoryMB=3008 AllowedOrigin=*"
+
+# ---- pipeline 3 (self-hosted LLM, e.g. Ollama behind ngrok): sam build --config-env local / sam deploy --config-env local
+# Same template as pipeline 2; the LLM_* settings switch it from Bedrock to your server.
+[local.global.parameters]
+stack_name = "bill-ocr-demo-local"
+profile = "YOUR_AWS_PROFILE"
+region = "ap-southeast-2"
+
+[local.build.parameters]
+cached = true
+template_file = "template-qwen.yaml"
+build_dir = ".aws-sam/build-local"
+
+[local.deploy.parameters]
+template_file = ".aws-sam/build-local/template.yaml"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+image_repositories = ["QwenOcrFunction=ACCOUNT_ID.dkr.ecr.ap-southeast-2.amazonaws.com/billocrdemo-local"]
+parameter_overrides = "OcrMemoryMB=3008 AllowedOrigin=* LlmBaseUrl=https://YOUR-DOMAIN.ngrok-free.dev LlmModel=qwen3-vl LlmApiKey=YOUR_KEY LlmVotes=1"

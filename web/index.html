@@ -27,8 +27,9 @@
     </form>
     <p id="status" role="status" aria-live="polite"></p>
     <div id="pipelines" hidden>
-      <p class="pipe"><span class="pipe-name">Rules (pipeline 1)</span> <span id="status-rules" role="status" aria-live="polite"></span></p>
-      <p class="pipe"><span class="pipe-name">Qwen3 32B (pipeline 2)</span> <span id="status-qwen" role="status" aria-live="polite"></span></p>
+      <p class="pipe" id="pipe-rules"><span class="pipe-name">Rules (pipeline 1)</span> <span id="status-rules" role="status" aria-live="polite"></span></p>
+      <p class="pipe" id="pipe-qwen"><span class="pipe-name">Qwen3 32B (pipeline 2)</span> <span id="status-qwen" role="status" aria-live="polite"></span></p>
+      <p class="pipe" id="pipe-local" hidden><span class="pipe-name">Self-hosted LLM (pipeline 3)</span> <span id="status-local" role="status" aria-live="polite"></span></p>
     </div>
   </section>
 
@@ -47,6 +48,15 @@
       <div><dt>Total tokens</dt><dd id="llm-total"></dd></div>
       <div><dt>LLM time</dt><dd id="llm-time"></dd></div>
       <div><dt>OCR time</dt><dd id="llm-ocr"></dd></div>
+    </dl>
+    <dl id="llm3" class="llm" hidden>
+      <div><dt>Model (self-hosted)</dt><dd id="llm3-model"></dd></div>
+      <div><dt>Model calls</dt><dd id="llm3-calls"></dd></div>
+      <div><dt>Input tokens</dt><dd id="llm3-in"></dd></div>
+      <div><dt>Output tokens</dt><dd id="llm3-out"></dd></div>
+      <div><dt>Total tokens</dt><dd id="llm3-total"></dd></div>
+      <div><dt>LLM time</dt><dd id="llm3-time"></dd></div>
+      <div><dt>OCR time</dt><dd id="llm3-ocr"></dd></div>
     </dl>
 
     <div class="table-wrap">

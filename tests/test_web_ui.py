@@ -178,3 +178,46 @@ def test_qwen_failure_does_not_block_rules_result(dual):
     assert got["3. Billing & Payment", "Total Payable Amount"][0] == "16,599"
     assert dual.locator("#llm").is_hidden()
     assert dual.inner_text("#summary") == "Rules: 63 values filled"
+
+
+# ---------------------------------------------------------------- three pipelines
+@pytest.fixture
+def triple(browser, server):
+    """Rules + Qwen on Bedrock + self-hosted LLM."""
+    mock_api.LOCAL = True
+    ctx, pg, errors = open_page(browser, server, single=False)
+    yield pg
+    ctx.close()
+    mock_api.LOCAL = False
+    assert not errors, errors
+
+
+def test_triple_compares_three_pipelines(triple):
+    upload(triple)
+    triple.wait_for_function("['status-rules','status-qwen','status-local'].every(id => {"
+                             " const e = document.getElementById(id);"
+                             " return e.textContent && !e.querySelector('.spinner'); })", timeout=20000)
+    assert triple.inner_text("#status-local").startswith("Done")
+    assert triple.locator("#fields thead th").all_inner_texts() == [
+        "Section", "Field Name", "Rules (pipeline 1)", "Qwen (pipeline 2)", "Self-hosted (pipeline 3)", "Match"]
+    got = table(triple)
+    assert got["3. Billing & Payment", "Total Payable Amount"] == ["16,599", "16,599", "16,599", "✓"]
+    assert got["2. Consumer & Connection", "Mobile Number"][2:] == ["—", "✗"]
+    assert triple.locator("tr.differ-row").count() == 3
+    assert triple.inner_text("#summary") == ("Rules: 63 values filled · Qwen: 62 values filled · "
+                                             "Self-hosted: 61 values filled · same value on 66/69 fields")
+    assert triple.inner_text("#llm-model") == "qwen.qwen3-32b-v1:0"
+    assert triple.inner_text("#llm3-model") == "qwen3-vl"
+    assert triple.inner_text("#llm3-calls") == "1"
+    assert triple.inner_text("#llm3-in") == "5,100"
+    with triple.expect_download() as d:
+        triple.click("#download")
+    head = open(d.value.path(), encoding="utf-8-sig").readline().strip()
+    assert head == '"Section","Field Name","Rules (pipeline 1)","Qwen (pipeline 2)","Self-hosted (pipeline 3)"'
+
+
+def test_pipeline_3_hidden_when_not_configured(dual):
+    assert dual.locator("#pipe-local").is_hidden()
+    upload(dual)
+    wait_both_done(dual)
+    assert dual.locator("#pipe-local").is_hidden() and dual.locator("#llm3").is_hidden()

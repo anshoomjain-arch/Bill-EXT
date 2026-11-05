@@ -1,12 +1,18 @@
 // Upload flow per pipeline: POST /jobs -> presigned S3 POST upload -> poll GET /jobs/{id} until done/error.
-// With BILL_QWEN_API_URL set, the same file goes to both pipelines and the results are compared.
+// With BILL_QWEN_API_URL and/or BILL_LOCAL_API_URL set, the same file goes to every configured
+// pipeline and the results are compared side by side.
 (function () {
   "use strict";
 
   const strip = (u) => (u || "").replace(/\/+$/, "");
-  const RULES_API = strip(window.BILL_API_URL);
-  const QWEN_API = strip(window.BILL_QWEN_API_URL);
-  const DUAL = Boolean(window.BILL_QWEN_API_URL);
+  const PIPES = [
+    { key: "rules", label: "Rules (pipeline 1)", short: "Rules", api: strip(window.BILL_API_URL), on: true },
+    { key: "qwen", label: "Qwen (pipeline 2)", short: "Qwen", api: strip(window.BILL_QWEN_API_URL),
+      on: Boolean(window.BILL_QWEN_API_URL), llm: "llm" },
+    { key: "local", label: "Self-hosted (pipeline 3)", short: "Self-hosted", api: strip(window.BILL_LOCAL_API_URL),
+      on: Boolean(window.BILL_LOCAL_API_URL), llm: "llm3" },
+  ].filter((p) => p.on);
+  const DUAL = PIPES.length > 1;              // compare mode (two or three pipelines)
   const POLL_MS = window.BILL_POLL_MS || 5000;
   const GIVE_UP_MS = 20 * 60 * 1000;          // OCR Lambda timeout is 15 min
   const MAX_BYTES = 10 * 1024 * 1024;
@@ -15,7 +21,7 @@
   const $ = (id) => document.getElementById(id);
   const form = $("upload-form"), fileInput = $("file"), submit = $("submit");
   const preview = $("preview"), results = $("results");
-  let rules = null, qwen = null;              // {status, result | error, seconds}
+  let state = {};                             // pipeline key -> {status, result | error, seconds}
 
   function setStatus(el, text, { busy = false, error = false } = {}) {
     el.className = error ? "error" : "";
@@ -50,13 +56,12 @@
     submit.disabled = true;
     fileInput.disabled = true;
     results.hidden = true;
-    rules = qwen = null;
+    state = {};
     setStatus($("status"), "");
     $("pipelines").hidden = !DUAL;
-    const rulesEl = DUAL ? $("status-rules") : $("status");
-    const runs = [run(RULES_API, f, rulesEl).then((r) => { rules = r; render(); })];
-    if (DUAL) runs.push(run(QWEN_API, f, $("status-qwen")).then((r) => { qwen = r; render(); }));
-    await Promise.all(runs);
+    ["rules", "qwen", "local"].forEach((k) => { $(`pipe-${k}`).hidden = !PIPES.some((p) => p.key === k); });
+    await Promise.all(PIPES.map((p) => run(p.api, f, DUAL ? $(`status-${p.key}`) : $("status"))
+      .then((r) => { state[p.key] = r; render(); })));
     fileInput.disabled = false;
     submit.disabled = !fileInput.files[0];
   });
@@ -147,35 +152,36 @@
   }
 
   function render() {
-    const fr = fields(rules), fq = fields(qwen);
-    const base = fr || fq;
+    const fl = PIPES.map((p) => fields(state[p.key]));
+    const base = fl.find(Boolean);
     if (!base) return;                          // nothing finished successfully yet
 
     const tb = document.querySelector("#fields tbody");
     tb.textContent = "";
     if (!DUAL) {
       header(["Section", "Field Name", "Extracted Value"]);
-      fr.forEach((f) => {
+      base.forEach((f) => {
         const tr = tb.insertRow();
         cell(tr, f.section);
         cell(tr, f.field);
         cell(tr, show(f.field, f.value));
       });
-      $("summary").textContent = `${rules.result.summary.values_filled} values filled`;
+      $("summary").textContent = `${state.rules.result.summary.values_filled} values filled`;
     } else {
-      header(["Section", "Field Name", "Rules (pipeline 1)", "Qwen (pipeline 2)", "Match"]);
-      const pending = (p) => (p === null ? "…" : null);
+      header(["Section", "Field Name", ...PIPES.map((p) => p.label), "Match"]);
+      const pending = (s) => (s == null ? "…" : null);
+      // compare once every pipeline has finished and at least two of them succeeded
+      const compare = PIPES.every((p) => state[p.key] != null) && fl.filter(Boolean).length >= 2;
       let matches = 0;
       base.forEach((f, i) => {
-        const a = fr ? show(f.field, fr[i].value) : null;
-        const b = fq ? show(f.field, fq[i].value) : null;
+        const vals = fl.map((x) => (x ? show(f.field, x[i].value) : null));
         const tr = tb.insertRow();
         cell(tr, f.section);
         cell(tr, f.field);
-        cell(tr, fr ? a : pending(rules));
-        cell(tr, fq ? b : pending(qwen));
-        if (fr && fq) {
-          const ok = same(a, b);
+        PIPES.forEach((p, j) => cell(tr, fl[j] ? vals[j] : pending(state[p.key])));
+        if (compare) {
+          const got = vals.filter((_, j) => fl[j]);
+          const ok = got.every((v) => same(got[0], v));
           matches += ok;
           cell(tr, ok ? "✓" : "✗", ok ? "match" : "differ");
           if (!ok) tr.className = "differ-row";
@@ -183,44 +189,41 @@
           cell(tr, null);
         }
       });
-      const parts = [];
-      if (fr) parts.push(`Rules: ${rules.result.summary.values_filled} values filled`);
-      if (fq) parts.push(`Qwen: ${qwen.result.summary.values_filled} values filled`);
-      if (fr && fq) parts.push(`same value on ${matches}/${base.length} fields`);
+      const parts = PIPES.filter((p, j) => fl[j])
+        .map((p) => `${p.short}: ${state[p.key].result.summary.values_filled} values filled`);
+      if (compare) parts.push(`same value on ${matches}/${base.length} fields`);
       $("summary").textContent = parts.join(" · ");
-      renderLlm();
+      PIPES.filter((p) => p.llm).forEach(renderLlm);
     }
     results.hidden = false;
   }
 
-  function renderLlm() {
-    const box = $("llm");
-    if (!fields(qwen) || !qwen.result.llm) { box.hidden = true; return; }
-    const u = qwen.result.llm;
+  function renderLlm(p) {
+    const box = $(p.llm), s = state[p.key];
+    if (!fields(s) || !s.result.llm) { box.hidden = true; return; }
+    const u = s.result.llm;
+    const set = (k, v) => { $(`${p.llm}-${k}`).textContent = v; };
     const n = (v) => (v == null ? "—" : Number(v).toLocaleString("en-IN"));
     const secs = (v) => (v == null ? "—" : `${Number(v).toFixed(1)} s`);
-    $("llm-model").textContent = u.model_id || "—";
-    $("llm-calls").textContent = u.calls == null ? "1"
-      : `${u.calls} (majority vote)${u.usable_answers != null && u.usable_answers < u.calls ? `, ${u.usable_answers} usable` : ""}`;
-    $("llm-in").textContent = n(u.input_tokens);
-    $("llm-out").textContent = n(u.output_tokens);
-    $("llm-total").textContent = n(u.total_tokens);
-    $("llm-time").textContent = u.latency_ms != null ? secs(u.latency_ms / 1000) : secs(u.seconds);
-    $("llm-ocr").textContent = secs(qwen.result.ocr_seconds);
+    set("model", u.model_id || "—");
+    set("calls", u.calls == null || u.calls === 1 ? "1"
+      : `${u.calls} (majority vote)${u.usable_answers != null && u.usable_answers < u.calls ? `, ${u.usable_answers} usable` : ""}`);
+    set("in", n(u.input_tokens));
+    set("out", n(u.output_tokens));
+    set("total", n(u.total_tokens));
+    set("time", u.latency_ms != null ? secs(u.latency_ms / 1000) : secs(u.seconds));
+    set("ocr", secs(s.result.ocr_seconds));
     box.hidden = false;
   }
 
   $("download").addEventListener("click", () => {
-    const fr = fields(rules), fq = fields(qwen), base = fr || fq;
+    const fl = PIPES.map((p) => fields(state[p.key])), base = fl.find(Boolean);
     if (!base) return;
     const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const head = DUAL ? ["Section", "Field Name", "Rules (pipeline 1)", "Qwen (pipeline 2)"]
+    const head = DUAL ? ["Section", "Field Name", ...PIPES.map((p) => p.label)]
                       : ["Section", "Field Name", "Extracted Value"];
-    const lines = [head.map(q).join(",")].concat(base.map((f, i) => {
-      const row = [f.section, f.field, fr ? fr[i].value : ""];
-      if (DUAL) row.push(fq ? fq[i].value : "");
-      return row.map(q).join(",");
-    }));
+    const lines = [head.map(q).join(",")].concat(base.map((f, i) =>
+      [f.section, f.field, ...fl.map((x) => (x ? x[i].value : ""))].map(q).join(",")));
     const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);

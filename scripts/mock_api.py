@@ -3,11 +3,13 @@ Local stand-in for both backends (API Gateway + S3 + OCR Lambda), to try the web
 
     python scripts/mock_api.py            # instant canned results for both pipelines
     python scripts/mock_api.py --single   # only pipeline 1 (as the site works without BILL_QWEN_API_URL)
+    python scripts/mock_api.py --local    # also pipeline 3 (self-hosted LLM), canned
     python scripts/mock_api.py --real     # real PaddleOCR (+ real Qwen on Bedrock for pipeline 2)
 Then open http://localhost:8765
 
-Pipeline 1 is served at /jobs, pipeline 2 at /qwen/jobs. The canned pipeline 2 answer is the
-pipeline 1 result with two values changed and made-up token counts, to exercise the comparison.
+Pipeline 1 is served at /jobs, pipeline 2 at /qwen/jobs, pipeline 3 at /local/jobs. The canned
+LLM answers are the pipeline 1 result with a few values changed and made-up token counts, to
+exercise the comparison.
 """
 import copy
 import json
@@ -27,12 +29,16 @@ from billocr.ocr import load_image, read_csv  # noqa: E402
 PORT = 8765
 REAL = "--real" in sys.argv
 SINGLE = "--single" in sys.argv
+LOCAL = "--local" in sys.argv
 PROCESSING_POLLS = 1           # polls answered "processing" before the canned result appears
 jobs = {}                      # job_id -> {"pipeline", "polls", "result"}
 
 FAKE_LLM = {"model_id": "qwen.qwen3-32b-v1:0", "calls": 3, "usable_answers": 3,
             "input_tokens": 6123, "output_tokens": 1456,
             "total_tokens": 7579, "latency_ms": 41234, "seconds": 41.5, "stop_reason": "end_turn"}
+FAKE_LOCAL_LLM = {"model_id": "qwen3-vl", "calls": 1, "usable_answers": 1,
+                  "input_tokens": 5100, "output_tokens": 1300,
+                  "total_tokens": 6400, "latency_ms": 23500, "seconds": 23.5, "stop_reason": "stop"}
 
 
 def canned(pipeline, img):
@@ -45,8 +51,10 @@ def canned(pipeline, img):
             f["value"] += " KANPUR NAGAR UP IND"
         elif f["field"] == "Billing Period (Months)":
             f["value"] = None
+        elif f["field"] == "Mobile Number" and pipeline == "local":
+            f["value"] = None
     return {"fields": q["fields"], "summary": {"values_filled": sum(f["value"] is not None for f in q["fields"])},
-            "llm": FAKE_LLM, "ocr_seconds": 1.0}
+            "llm": FAKE_LOCAL_LLM if pipeline == "local" else FAKE_LLM, "ocr_seconds": 1.0}
 
 
 def process(job_id, data):
@@ -85,9 +93,10 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def route(self):
-        """('/qwen/jobs/x') -> ('qwen', '/jobs/x')"""
-        if self.path.startswith("/qwen/"):
-            return "qwen", self.path[len("/qwen"):]
+        """('/qwen/jobs/x') -> ('qwen', '/jobs/x'); same for /local/"""
+        for name in ("qwen", "local"):
+            if self.path.startswith(f"/{name}/"):
+                return name, self.path[len(name) + 1:]
         return "rules", self.path
 
     def do_POST(self):
@@ -100,7 +109,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(400, {"error": "Only PNG or JPEG images are accepted"})
             job_id = uuid.uuid4().hex
             jobs[job_id] = {"pipeline": pipeline, "polls": 0, "result": None}
-            prefix = "/qwen" if pipeline == "qwen" else ""
+            prefix = "" if pipeline == "rules" else f"/{pipeline}"
             return self.send_json(201, {"job_id": job_id, "upload": {
                 "url": f"http://{self.headers['Host']}{prefix}/mock-s3",
                 "fields": {"key": f"uploads/{job_id}.png", "Content-Type": ct, "policy": "mock"}}})
@@ -129,7 +138,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(200, {"status": "processing"})
             return self.send_json(200, job["result"])
         if path.startswith("/config.js"):
-            js = f'window.BILL_API_URL = "";\nwindow.BILL_QWEN_API_URL = "{"" if SINGLE else "/qwen"}";\n'
+            js = (f'window.BILL_API_URL = "";\nwindow.BILL_QWEN_API_URL = "{"" if SINGLE else "/qwen"}";\n'
+                  f'window.BILL_LOCAL_API_URL = "{"/local" if LOCAL and not SINGLE else ""}";\n')
             data = js.encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/javascript")

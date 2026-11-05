@@ -13,7 +13,12 @@ from datetime import datetime
 
 from billocr.extract import ORDER, tidy_person   # reused read-only; pipeline 1 code is not changed
 
-MODEL_ID = os.environ.get("QWEN_MODEL_ID", "qwen.qwen3-32b-v1:0")
+# Pipeline 3: with LLM_BASE_URL set, the same prompt goes to a self-hosted OpenAI-compatible server
+# (e.g. Ollama behind ngrok) instead of Bedrock. LLM_API_KEY is sent as a Bearer token.
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "").rstrip("/")
+LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
+LLM_TIMEOUT = int(os.environ.get("LLM_TIMEOUT", "600"))
+MODEL_ID = (os.environ.get("LLM_MODEL") if LLM_BASE_URL else None) or os.environ.get("QWEN_MODEL_ID", "qwen.qwen3-32b-v1:0")
 REGION = os.environ.get("BEDROCK_REGION", "ap-southeast-2")
 MAX_OUTPUT_TOKENS = 4096
 # Self-consistency: VOTES calls run in parallel and each field takes the value most of them agree on.
@@ -172,6 +177,60 @@ def call_bedrock(prompt, client=None):
     return text, usage
 
 
+def _llm_request(path, body=None, timeout=None):
+    """Call the self-hosted server; errors become messages the web page can show."""
+    import urllib.error
+    import urllib.request
+    headers = {"Content-Type": "application/json", "User-Agent": "bill-extractor",
+               "ngrok-skip-browser-warning": "1"}       # ngrok free shows browsers an HTML warning page
+    if LLM_API_KEY:
+        headers["Authorization"] = f"Bearer {LLM_API_KEY}"
+    req = urllib.request.Request(LLM_BASE_URL + path, headers=headers,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout or LLM_TIMEOUT) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        if "ERR_NGROK_3200" in detail:
+            raise RuntimeError(f"The self-hosted LLM is offline (no ngrok tunnel running at {LLM_BASE_URL})") from None
+        if e.code in (401, 403):
+            raise RuntimeError(f"The self-hosted LLM refused the API key (HTTP {e.code})") from None
+        raise RuntimeError(f"The self-hosted LLM returned HTTP {e.code}: {detail[:200]}") from None
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise RuntimeError(f"The self-hosted LLM is not reachable at {LLM_BASE_URL}: "
+                           f"{getattr(e, 'reason', e)}") from None
+
+
+def check_llm():
+    """Fail in seconds, before the minutes-long OCR, if the self-hosted LLM is down."""
+    if LLM_BASE_URL:
+        _llm_request("/v1/models", timeout=15)
+
+
+def call_openai(prompt):
+    """Self-hosted LLM via the OpenAI chat completions API. Returns (text, usage dict) like call_bedrock."""
+    started = time.time()
+    resp = _llm_request("/v1/chat/completions", {
+        "model": MODEL_ID,
+        "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+        "temperature": 0,
+        "max_tokens": MAX_OUTPUT_TOKENS,
+    })
+    choice = resp["choices"][0]
+    u = resp.get("usage") or {}
+    seconds = round(time.time() - started, 1)
+    return choice["message"].get("content") or "", {
+        "model_id": MODEL_ID,
+        "input_tokens": u.get("prompt_tokens"),
+        "output_tokens": u.get("completion_tokens"),
+        "total_tokens": u.get("total_tokens"),
+        "latency_ms": round(seconds * 1000),
+        "seconds": seconds,
+        "stop_reason": choice.get("finish_reason"),
+    }
+
+
 def parse_json(text):
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
@@ -234,13 +293,15 @@ def extract_with_qwen(rows, client=None, votes=None):
     """
     from concurrent.futures import ThreadPoolExecutor
     votes = votes or VOTES
-    if client is None:
+    self_hosted = LLM_BASE_URL and client is None
+    if client is None and not self_hosted:
         import boto3
         client = boto3.client("bedrock-runtime", region_name=REGION)
     prompt = build_prompt(rows)
     started = time.time()
+    ask = (lambda _: call_openai(prompt)) if self_hosted else (lambda _: call_bedrock(prompt, client))
     with ThreadPoolExecutor(max_workers=votes) as pool:
-        replies = list(pool.map(lambda _: call_bedrock(prompt, client), range(votes)))
+        replies = list(pool.map(ask, range(votes)))
     answers = []
     for text, _ in replies:
         try:
