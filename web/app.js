@@ -11,6 +11,8 @@
       on: Boolean(window.BILL_QWEN_API_URL), llm: "llm" },
     { key: "local", label: "Self-hosted (pipeline 3)", short: "Self-hosted", api: strip(window.BILL_LOCAL_API_URL),
       on: Boolean(window.BILL_LOCAL_API_URL), llm: "llm3" },
+    { key: "surya", label: "Surya + Qwen (pipeline 4)", short: "Surya", api: strip(window.BILL_SURYA_API_URL),
+      on: Boolean(window.BILL_SURYA_API_URL), llm: "llm4" },
   ].filter((p) => p.on);
   const DUAL = PIPES.length > 1;              // compare mode (two or three pipelines)
   const POLL_MS = window.BILL_POLL_MS || 5000;
@@ -59,7 +61,7 @@
     state = {};
     setStatus($("status"), "");
     $("pipelines").hidden = !DUAL;
-    ["rules", "qwen", "local"].forEach((k) => { $(`pipe-${k}`).hidden = !PIPES.some((p) => p.key === k); });
+    ["rules", "qwen", "local", "surya"].forEach((k) => { $(`pipe-${k}`).hidden = !PIPES.some((p) => p.key === k); });
     await Promise.all(PIPES.map((p) => run(p.api, f, DUAL ? $(`status-${p.key}`) : $("status"))
       .then((r) => { state[p.key] = r; render(); })));
     fileInput.disabled = false;

@@ -16,10 +16,11 @@ import time
 from urllib.parse import unquote_plus
 
 from billocr.ocr import load_image, run_ocr
-from pipeline2.qwen_extract import check_llm, extract_with_qwen
+from pipeline2.qwen_extract import LLM_BASE_URL, _llm_request, check_llm, extract_with_qwen
 
 RESULTS_PREFIX = os.environ.get("RESULTS_PREFIX", "results/")
 MAX_BYTES = 10 * 1024 * 1024
+OCR_ENGINE = os.environ.get("OCR_ENGINE", "paddle").lower()      # "paddle" (default) | "surya"
 
 _s3 = None
 
@@ -33,7 +34,9 @@ def s3():
 
 
 def process(data):
-    check_llm()   # pipeline 3 only: don't spend minutes on OCR if the self-hosted LLM is offline
+    check_llm()   # pipelines 3 & 4: fail fast if the self-hosted server is offline (also /surya/* is there)
+    if OCR_ENGINE == "surya":
+        return _process_via_surya_server(data)
     started = time.time()
     img = load_image(data)
     rows = run_ocr(img)
@@ -41,6 +44,14 @@ def process(data):
     result = extract_with_qwen(rows)
     result["ocr_seconds"] = ocr_seconds
     return result
+
+
+def _process_via_surya_server(data):
+    """Pipeline 4: forward the image to the PC's /surya/extract (via the same self-hosted LLM tunnel)."""
+    resp = _llm_request("/surya/extract", {"image_b64": base64.b64encode(data).decode()}, timeout=840)
+    if "fields" not in resp:
+        raise RuntimeError(f"Surya server returned an unexpected shape: {str(resp)[:200]}")
+    return resp
 
 
 def job_id_from_key(key):

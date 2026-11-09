@@ -30,6 +30,7 @@
       <p class="pipe" id="pipe-rules"><span class="pipe-name">Rules (pipeline 1)</span> <span id="status-rules" role="status" aria-live="polite"></span></p>
       <p class="pipe" id="pipe-qwen"><span class="pipe-name">Qwen3 32B (pipeline 2)</span> <span id="status-qwen" role="status" aria-live="polite"></span></p>
       <p class="pipe" id="pipe-local" hidden><span class="pipe-name">Self-hosted LLM (pipeline 3)</span> <span id="status-local" role="status" aria-live="polite"></span></p>
+      <p class="pipe" id="pipe-surya" hidden><span class="pipe-name">Surya OCR + self-hosted LLM (pipeline 4)</span> <span id="status-surya" role="status" aria-live="polite"></span></p>
     </div>
   </section>
 
@@ -57,6 +58,15 @@
       <div><dt>Total tokens</dt><dd id="llm3-total"></dd></div>
       <div><dt>LLM time</dt><dd id="llm3-time"></dd></div>
       <div><dt>OCR time</dt><dd id="llm3-ocr"></dd></div>
+    </dl>
+    <dl id="llm4" class="llm" hidden>
+      <div><dt>Model (Surya + Qwen)</dt><dd id="llm4-model"></dd></div>
+      <div><dt>Model calls</dt><dd id="llm4-calls"></dd></div>
+      <div><dt>Input tokens</dt><dd id="llm4-in"></dd></div>
+      <div><dt>Output tokens</dt><dd id="llm4-out"></dd></div>
+      <div><dt>Total tokens</dt><dd id="llm4-total"></dd></div>
+      <div><dt>LLM time</dt><dd id="llm4-time"></dd></div>
+      <div><dt>OCR time (Surya)</dt><dd id="llm4-ocr"></dd></div>
     </dl>
 
     <div class="table-wrap">

@@ -59,3 +59,23 @@ confirm_changeset = true
 resolve_s3 = true
 image_repositories = ["QwenOcrFunction=ACCOUNT_ID.dkr.ecr.ap-southeast-2.amazonaws.com/billocrdemo-local"]
 parameter_overrides = "OcrMemoryMB=3008 AllowedOrigin=* LlmBaseUrl=https://YOUR-DOMAIN.ngrok-free.dev LlmModel=qwen3-vl LlmApiKey=YOUR_KEY LlmVotes=1"
+
+# ---- pipeline 4 (Surya OCR + Qwen on the same PC server): sam build --config-env surya / sam deploy --config-env surya
+# Same template again; OcrEngine=surya makes the Lambda forward the image to <LlmBaseUrl>/surya/extract.
+[surya.global.parameters]
+stack_name = "bill-ocr-demo-surya"
+profile = "YOUR_AWS_PROFILE"
+region = "ap-southeast-2"
+
+[surya.build.parameters]
+cached = true
+template_file = "template-qwen.yaml"
+build_dir = ".aws-sam/build-surya"
+
+[surya.deploy.parameters]
+template_file = ".aws-sam/build-surya/template.yaml"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+resolve_s3 = true
+image_repositories = ["QwenOcrFunction=ACCOUNT_ID.dkr.ecr.ap-southeast-2.amazonaws.com/billocrdemo-surya"]
+parameter_overrides = "OcrMemoryMB=1024 AllowedOrigin=* OcrEngine=surya LlmBaseUrl=https://YOUR-DOMAIN.ngrok-free.dev LlmModel=qwen3-vl LlmApiKey=YOUR_KEY LlmVotes=1"

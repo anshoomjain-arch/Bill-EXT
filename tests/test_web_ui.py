@@ -221,3 +221,38 @@ def test_pipeline_3_hidden_when_not_configured(dual):
     upload(dual)
     wait_both_done(dual)
     assert dual.locator("#pipe-local").is_hidden() and dual.locator("#llm3").is_hidden()
+
+
+# ---------------------------------------------------------------- four pipelines (pipeline 4 = Surya + Qwen)
+@pytest.fixture
+def quad(browser, server):
+    """Rules + Qwen on Bedrock + self-hosted LLM + Surya + self-hosted LLM."""
+    mock_api.LOCAL = True
+    mock_api.SURYA = True
+    ctx, pg, errors = open_page(browser, server, single=False)
+    yield pg
+    ctx.close()
+    mock_api.LOCAL = False
+    mock_api.SURYA = False
+    assert not errors, errors
+
+
+def test_quad_compares_four_pipelines(quad):
+    upload(quad)
+    quad.wait_for_function("['status-rules','status-qwen','status-local','status-surya'].every(id => {"
+                           " const e = document.getElementById(id);"
+                           " return e.textContent && !e.querySelector('.spinner'); })", timeout=20000)
+    assert quad.inner_text("#status-surya").startswith("Done")
+    assert quad.locator("#fields thead th").all_inner_texts() == [
+        "Section", "Field Name", "Rules (pipeline 1)", "Qwen (pipeline 2)",
+        "Self-hosted (pipeline 3)", "Surya + Qwen (pipeline 4)", "Match"]
+    assert quad.inner_text("#llm4-model") == "qwen3:4b-instruct-2507-q4_K_M"
+    assert quad.inner_text("#llm4-in") == "6,491"
+    assert quad.inner_text("#llm4-ocr") == "90.0 s"
+
+
+def test_pipeline_4_hidden_when_not_configured(dual):
+    assert dual.locator("#pipe-surya").is_hidden()
+    upload(dual)
+    wait_both_done(dual)
+    assert dual.locator("#pipe-surya").is_hidden() and dual.locator("#llm4").is_hidden()

@@ -4,10 +4,11 @@ Local stand-in for both backends (API Gateway + S3 + OCR Lambda), to try the web
     python scripts/mock_api.py            # instant canned results for both pipelines
     python scripts/mock_api.py --single   # only pipeline 1 (as the site works without BILL_QWEN_API_URL)
     python scripts/mock_api.py --local    # also pipeline 3 (self-hosted LLM), canned
+    python scripts/mock_api.py --surya    # also pipeline 4 (Surya + self-hosted LLM), canned
     python scripts/mock_api.py --real     # real PaddleOCR (+ real Qwen on Bedrock for pipeline 2)
 Then open http://localhost:8765
 
-Pipeline 1 is served at /jobs, pipeline 2 at /qwen/jobs, pipeline 3 at /local/jobs. The canned
+Pipelines are served at /jobs (1), /qwen/jobs (2), /local/jobs (3), /surya/jobs (4). The canned
 LLM answers are the pipeline 1 result with a few values changed and made-up token counts, to
 exercise the comparison.
 """
@@ -30,6 +31,7 @@ PORT = 8765
 REAL = "--real" in sys.argv
 SINGLE = "--single" in sys.argv
 LOCAL = "--local" in sys.argv
+SURYA = "--surya" in sys.argv
 PROCESSING_POLLS = 1           # polls answered "processing" before the canned result appears
 jobs = {}                      # job_id -> {"pipeline", "polls", "result"}
 
@@ -39,6 +41,9 @@ FAKE_LLM = {"model_id": "qwen.qwen3-32b-v1:0", "calls": 3, "usable_answers": 3,
 FAKE_LOCAL_LLM = {"model_id": "qwen3-vl", "calls": 1, "usable_answers": 1,
                   "input_tokens": 5100, "output_tokens": 1300,
                   "total_tokens": 6400, "latency_ms": 23500, "seconds": 23.5, "stop_reason": "stop"}
+FAKE_SURYA_LLM = {"model_id": "qwen3:4b-instruct-2507-q4_K_M", "calls": 1, "usable_answers": 1,
+                  "input_tokens": 6491, "output_tokens": 1010,
+                  "total_tokens": 7501, "latency_ms": 296000, "seconds": 296.3, "stop_reason": "stop"}
 
 
 def canned(pipeline, img):
@@ -51,10 +56,13 @@ def canned(pipeline, img):
             f["value"] += " KANPUR NAGAR UP IND"
         elif f["field"] == "Billing Period (Months)":
             f["value"] = None
-        elif f["field"] == "Mobile Number" and pipeline == "local":
+        elif f["field"] == "Mobile Number" and pipeline in ("local", "surya"):
             f["value"] = None
+        elif f["field"] == "Consumer Name" and pipeline == "surya":
+            f["value"] = "Mr. RAKANA GUPTA"             # Surya-specific misread, exercises mismatch rendering
+    llm = {"local": FAKE_LOCAL_LLM, "surya": FAKE_SURYA_LLM}.get(pipeline, FAKE_LLM)
     return {"fields": q["fields"], "summary": {"values_filled": sum(f["value"] is not None for f in q["fields"])},
-            "llm": FAKE_LOCAL_LLM if pipeline == "local" else FAKE_LLM, "ocr_seconds": 1.0}
+            "llm": llm, "ocr_seconds": 90.0 if pipeline == "surya" else 1.0}
 
 
 def process(job_id, data):
@@ -93,8 +101,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def route(self):
-        """('/qwen/jobs/x') -> ('qwen', '/jobs/x'); same for /local/"""
-        for name in ("qwen", "local"):
+        """('/qwen/jobs/x') -> ('qwen', '/jobs/x'); same for /local/ and /surya/"""
+        for name in ("qwen", "local", "surya"):
             if self.path.startswith(f"/{name}/"):
                 return name, self.path[len(name) + 1:]
         return "rules", self.path
@@ -139,7 +147,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(200, job["result"])
         if path.startswith("/config.js"):
             js = (f'window.BILL_API_URL = "";\nwindow.BILL_QWEN_API_URL = "{"" if SINGLE else "/qwen"}";\n'
-                  f'window.BILL_LOCAL_API_URL = "{"/local" if LOCAL and not SINGLE else ""}";\n')
+                  f'window.BILL_LOCAL_API_URL = "{"/local" if LOCAL and not SINGLE else ""}";\n'
+                  f'window.BILL_SURYA_API_URL = "{"/surya" if SURYA and not SINGLE else ""}";\n')
             data = js.encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/javascript")

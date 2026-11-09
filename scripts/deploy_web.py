@@ -2,10 +2,10 @@
 Deploy web/ to Amplify Hosting (manual zip deployment, no git connection).
 
     python scripts/deploy_web.py <api url> [amplify app id] [--qwen-api <pipeline 2 api url>]
-                                 [--local-api <pipeline 3 api url>]
+                                 [--local-api <pipeline 3 api url>] [--surya-api <pipeline 4 api url>]
 
 Without an app id, an Amplify app "bill-ocr-demo" with branch "main" is created (or reused).
-Pipelines 2 and 3 are shown only when their --qwen-api / --local-api URL is given.
+Pipelines 2-4 are shown only when their --qwen-api / --local-api / --surya-api URL is given.
 AWS account / profile / region come from the environment (see scripts/aws_env.py).
 """
 import io
@@ -32,7 +32,7 @@ def option(name):
     return value
 
 
-qwen_url, local_url = option("--qwen-api"), option("--local-api")
+qwen_url, local_url, surya_url = option("--qwen-api"), option("--local-api"), option("--surya-api")
 api_url = args[0].rstrip("/")
 
 if len(args) > 1:
@@ -51,7 +51,8 @@ with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         if f.name == "config.js":
             z.writestr("config.js", f'window.BILL_API_URL = "{api_url}";\n'
                                     f'window.BILL_QWEN_API_URL = "{qwen_url}";\n'
-                                    f'window.BILL_LOCAL_API_URL = "{local_url}";\n')
+                                    f'window.BILL_LOCAL_API_URL = "{local_url}";\n'
+                                    f'window.BILL_SURYA_API_URL = "{surya_url}";\n')
         elif f.is_file():
             z.write(f, f.name)
 

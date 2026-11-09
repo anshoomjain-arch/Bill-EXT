@@ -235,3 +235,40 @@ def test_check_llm_does_nothing_for_bedrock(monkeypatch):
     monkeypatch.setattr(q, "LLM_BASE_URL", "")
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: pytest.fail("no HTTP call expected"))
     q.check_llm()
+
+
+# ---------------------------------------------------------------- pipeline 4: OCR_ENGINE=surya forwards to the PC
+def test_ocr_engine_surya_forwards_image_to_surya_server(monkeypatch, self_hosted):
+    """With OCR_ENGINE=surya the Lambda must POST image bytes to <LlmBaseUrl>/surya/extract and return its JSON."""
+    import base64
+    monkeypatch.setattr(qapp, "OCR_ENGINE", "surya")
+    monkeypatch.setattr("billocr.ocr.run_ocr", lambda *a, **k: pytest.fail("PaddleOCR must not run in pipeline 4"))
+
+    class SuryaFake:
+        """Returns a /v1/models reply for check_llm, then the 69-field result for /surya/extract."""
+        def __init__(self): self.requests = []
+
+        def __call__(self, req, timeout=None):
+            self.requests.append(req)
+            if req.full_url.endswith("/v1/models"):
+                return io.BytesIO(b'{"data":[{"id":"qwen3-vl"}]}')
+            assert req.full_url.endswith("/surya/extract")
+            return io.BytesIO(json.dumps({
+                "fields": [{"section": "A", "field": "x", "value": "hi"}],
+                "summary": {"values_filled": 1}, "ocr_seconds": 90.0,
+                "llm": {"model_id": "qwen3:4b", "input_tokens": 6491, "output_tokens": 1010, "seconds": 296.3}}).encode())
+
+    fake = self_hosted(SuryaFake())
+    result = qapp.process(b"IMAGEBYTES")
+    assert result["summary"]["values_filled"] == 1
+    assert result["ocr_seconds"] == 90.0 and result["llm"]["input_tokens"] == 6491
+    extract_req = fake.requests[-1]
+    assert extract_req.full_url.endswith("/surya/extract")
+    sent = json.loads(extract_req.data)
+    assert base64.b64decode(sent["image_b64"]) == b"IMAGEBYTES"
+    assert extract_req.get_header("Authorization") == "Bearer sk-test"
+
+
+def test_ocr_engine_default_is_paddle():
+    """Default (no OCR_ENGINE set) keeps pipelines 2 and 3 on PaddleOCR."""
+    assert qapp.OCR_ENGINE == "paddle"

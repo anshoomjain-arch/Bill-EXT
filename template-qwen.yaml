@@ -39,6 +39,11 @@ Parameters:
     Type: Number
     Default: 3
     Description: Parallel LLM calls per bill, majority vote per field (1 is kinder to a single GPU)
+  OcrEngine:
+    Type: String
+    Default: paddle
+    AllowedValues: [paddle, surya]
+    Description: paddle = PaddleOCR in-Lambda (pipelines 2, 3); surya = forward image to LlmBaseUrl/surya/extract (pipeline 4)
 
 Globals:
   Function:
@@ -87,6 +92,7 @@ Resources:
           LLM_MODEL: !Ref LlmModel
           LLM_API_KEY: !Ref LlmApiKey
           QWEN_VOTES: !Ref LlmVotes
+          OCR_ENGINE: !Ref OcrEngine
       Policies:
         # bucket referenced by name, not !Ref, to avoid a bucket <-> function circular dependency
         - S3ReadPolicy: {BucketName: !Sub "${AWS::StackName}-bills-${AWS::AccountId}"}
