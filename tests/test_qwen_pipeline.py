@@ -177,7 +177,8 @@ def test_handler_writes_result_with_tokens(monkeypatch):
 
 # ---------------------------------------------------------------- pipeline 3: self-hosted LLM
 class FakeServer:
-    """Stands in for urllib.request.urlopen talking to an OpenAI-compatible server behind ngrok."""
+    """Stands in for urllib.request.urlopen talking to the PC server behind ngrok (async job pattern).
+    POST /qwen/chat -> 202 {job_id}; GET /qwen/jobs/<id> -> done with the OpenAI-shape result."""
     def __init__(self, answer=None, error=None):
         self.answer, self.error, self.requests = answer, error, []
 
@@ -185,10 +186,15 @@ class FakeServer:
         self.requests.append(req)
         if self.error:
             raise self.error
-        body = {"data": [{"id": "qwen3-vl"}]} if req.full_url.endswith("/v1/models") else {
+        url = req.full_url
+        if url.endswith("/v1/models"):
+            return io.BytesIO(json.dumps({"data": [{"id": "qwen3-vl"}]}).encode())
+        if url.endswith("/qwen/chat"):
+            return io.BytesIO(b'{"job_id": "job1", "status": "processing"}')
+        # /qwen/jobs/<id>
+        return io.BytesIO(json.dumps({"status": "done", "result": {
             "choices": [{"message": {"content": self.answer}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 5100, "completion_tokens": 1300, "total_tokens": 6400}}
-        return io.BytesIO(json.dumps(body).encode())
+            "usage": {"prompt_tokens": 5100, "completion_tokens": 1300, "total_tokens": 6400}}}).encode())
 
 
 @pytest.fixture
@@ -196,6 +202,7 @@ def self_hosted(monkeypatch):
     monkeypatch.setattr(q, "LLM_BASE_URL", "https://llm.example.ngrok-free.dev")
     monkeypatch.setattr(q, "LLM_API_KEY", "sk-test")
     monkeypatch.setattr(q, "MODEL_ID", "qwen3-vl")
+    monkeypatch.setattr("time.sleep", lambda *_: None)   # don't sleep 15 s between polls in tests
     def use(server):
         monkeypatch.setattr("urllib.request.urlopen", server)
         return server
@@ -206,10 +213,12 @@ def test_self_hosted_llm_gets_same_prompt_and_bearer_key(rows, messy_answer, exp
     server = self_hosted(FakeServer(messy_answer))
     out = q.extract_with_qwen(rows, votes=1)
     assert {f["field"]: f["value"] for f in out["fields"]} == expected_display(expected)
-    req = server.requests[0]
-    assert req.full_url == "https://llm.example.ngrok-free.dev/v1/chat/completions"
-    assert req.get_header("Authorization") == "Bearer sk-test"
-    sent = json.loads(req.data)
+    urls = [r.full_url for r in server.requests]
+    assert "https://llm.example.ngrok-free.dev/qwen/chat" in urls          # async POST
+    assert "https://llm.example.ngrok-free.dev/qwen/jobs/job1" in urls     # poll
+    chat_req = next(r for r in server.requests if r.full_url.endswith("/qwen/chat"))
+    assert chat_req.get_header("Authorization") == "Bearer sk-test"
+    sent = json.loads(chat_req.data)
     assert sent["model"] == "qwen3-vl" and sent["temperature"] == 0
     assert sent["messages"][1]["content"] == q.build_prompt(rows)
     llm = out["llm"]
@@ -238,35 +247,64 @@ def test_check_llm_does_nothing_for_bedrock(monkeypatch):
 
 
 # ---------------------------------------------------------------- pipeline 4: OCR_ENGINE=surya forwards to the PC
-def test_ocr_engine_surya_forwards_image_to_surya_server(monkeypatch, self_hosted):
-    """With OCR_ENGINE=surya the Lambda must POST image bytes to <LlmBaseUrl>/surya/extract and return its JSON."""
+def test_ocr_engine_surya_posts_and_polls(monkeypatch, self_hosted):
+    """OCR_ENGINE=surya: Lambda POSTs to /surya/extract, polls /surya/jobs/<id>, returns result."""
     import base64
     monkeypatch.setattr(qapp, "OCR_ENGINE", "surya")
+    monkeypatch.setattr("time.sleep", lambda *_: None)                      # no polling delay in tests
     monkeypatch.setattr("billocr.ocr.run_ocr", lambda *a, **k: pytest.fail("PaddleOCR must not run in pipeline 4"))
 
     class SuryaFake:
-        """Returns a /v1/models reply for check_llm, then the 69-field result for /surya/extract."""
-        def __init__(self): self.requests = []
+        """POST /surya/extract -> job_id; first GET -> processing; second GET -> done."""
+        def __init__(self):
+            self.requests, self.get_count = [], 0
 
         def __call__(self, req, timeout=None):
             self.requests.append(req)
-            if req.full_url.endswith("/v1/models"):
+            url = req.full_url
+            if url.endswith("/v1/models"):
                 return io.BytesIO(b'{"data":[{"id":"qwen3-vl"}]}')
-            assert req.full_url.endswith("/surya/extract")
-            return io.BytesIO(json.dumps({
+            if url.endswith("/surya/extract"):
+                return io.BytesIO(b'{"job_id": "abc123", "status": "processing"}')
+            assert url.endswith("/surya/jobs/abc123")
+            self.get_count += 1
+            if self.get_count == 1:
+                return io.BytesIO(b'{"status": "processing"}')
+            return io.BytesIO(json.dumps({"status": "done", "result": {
                 "fields": [{"section": "A", "field": "x", "value": "hi"}],
                 "summary": {"values_filled": 1}, "ocr_seconds": 90.0,
-                "llm": {"model_id": "qwen3:4b", "input_tokens": 6491, "output_tokens": 1010, "seconds": 296.3}}).encode())
+                "llm": {"model_id": "qwen3:4b", "input_tokens": 6491, "output_tokens": 1010, "seconds": 296.3}}}).encode())
 
     fake = self_hosted(SuryaFake())
     result = qapp.process(b"IMAGEBYTES")
-    assert result["summary"]["values_filled"] == 1
-    assert result["ocr_seconds"] == 90.0 and result["llm"]["input_tokens"] == 6491
-    extract_req = fake.requests[-1]
-    assert extract_req.full_url.endswith("/surya/extract")
+    assert result["summary"]["values_filled"] == 1 and result["ocr_seconds"] == 90.0
+
+    urls = [r.full_url for r in fake.requests]
+    assert urls.count("https://llm.example.ngrok-free.dev/v1/models") == 1
+    assert urls.count("https://llm.example.ngrok-free.dev/surya/extract") == 1
+    assert urls.count("https://llm.example.ngrok-free.dev/surya/jobs/abc123") == 2        # one processing, one done
+    extract_req = next(r for r in fake.requests if r.full_url.endswith("/surya/extract"))
     sent = json.loads(extract_req.data)
     assert base64.b64decode(sent["image_b64"]) == b"IMAGEBYTES"
     assert extract_req.get_header("Authorization") == "Bearer sk-test"
+
+
+def test_ocr_engine_surya_surfaces_server_error(monkeypatch, self_hosted):
+    """A failed job (status=error) is surfaced as a RuntimeError the UI can show."""
+    monkeypatch.setattr(qapp, "OCR_ENGINE", "surya")
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+
+    class SuryaFake:
+        def __call__(self, req, timeout=None):
+            if req.full_url.endswith("/v1/models"):
+                return io.BytesIO(b'{"data":[]}')
+            if req.full_url.endswith("/surya/extract"):
+                return io.BytesIO(b'{"job_id": "abc", "status": "processing"}')
+            return io.BytesIO(b'{"status": "error", "error": "GPU out of memory"}')
+
+    self_hosted(SuryaFake())
+    with pytest.raises(RuntimeError, match="GPU out of memory"):
+        qapp.process(b"IMG")
 
 
 def test_ocr_engine_default_is_paddle():

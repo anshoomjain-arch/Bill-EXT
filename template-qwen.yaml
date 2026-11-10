@@ -42,8 +42,8 @@ Parameters:
   OcrEngine:
     Type: String
     Default: paddle
-    AllowedValues: [paddle, surya]
-    Description: paddle = PaddleOCR in-Lambda (pipelines 2, 3); surya = forward image to LlmBaseUrl/surya/extract (pipeline 4)
+    AllowedValues: [paddle, surya, surya-rules, surya-hybrid]
+    Description: paddle = PaddleOCR in-Lambda (pipeline 2); surya = Surya 1x + Qwen 4B (pipeline 4-old); surya-rules = Surya 2x + rules only, no LLM (pipeline 3-new); surya-hybrid = Surya 2x + rules + Qwen 4B hybrid (pipeline 4-new)
 
 Globals:
   Function:

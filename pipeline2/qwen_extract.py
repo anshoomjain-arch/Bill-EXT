@@ -209,26 +209,44 @@ def check_llm():
 
 
 def call_openai(prompt):
-    """Self-hosted LLM via the OpenAI chat completions API. Returns (text, usage dict) like call_bedrock."""
+    """Self-hosted LLM via the PC's async job pattern (POST /qwen/chat + poll /qwen/jobs/<id>).
+    Short per-request HTTP calls so ngrok free (~5 min upstream timeout) doesn't drop the request.
+    Returns (text, usage dict) like call_bedrock."""
     started = time.time()
-    resp = _llm_request("/v1/chat/completions", {
+    poll_interval = int(os.environ.get("LLM_POLL_SECONDS", "15"))
+    deadline = int(os.environ.get("LLM_DEADLINE_SECONDS", "840"))     # under Lambda's 900 s cap
+    r = _llm_request("/qwen/chat", {
         "model": MODEL_ID,
         "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
         "temperature": 0,
         "max_tokens": MAX_OUTPUT_TOKENS,
-    })
-    choice = resp["choices"][0]
-    u = resp.get("usage") or {}
-    seconds = round(time.time() - started, 1)
-    return choice["message"].get("content") or "", {
-        "model_id": MODEL_ID,
-        "input_tokens": u.get("prompt_tokens"),
-        "output_tokens": u.get("completion_tokens"),
-        "total_tokens": u.get("total_tokens"),
-        "latency_ms": round(seconds * 1000),
-        "seconds": seconds,
-        "stop_reason": choice.get("finish_reason"),
-    }
+    }, timeout=60)
+    job_id = r.get("job_id")
+    if not job_id:
+        raise RuntimeError(f"The self-hosted LLM returned an unexpected shape: {str(r)[:200]}")
+    while True:
+        if time.time() - started > deadline:
+            raise RuntimeError(f"The self-hosted LLM did not finish within {deadline}s (job {job_id})")
+        time.sleep(poll_interval)
+        r = _llm_request(f"/qwen/jobs/{job_id}", timeout=30)
+        if r.get("status") == "done":
+            resp = r["result"]
+            choice = resp["choices"][0]
+            u = resp.get("usage") or {}
+            seconds = round(time.time() - started, 1)
+            return choice["message"].get("content") or "", {
+                "model_id": MODEL_ID,
+                "input_tokens": u.get("prompt_tokens"),
+                "output_tokens": u.get("completion_tokens"),
+                "total_tokens": u.get("total_tokens"),
+                "latency_ms": round(seconds * 1000),
+                "seconds": seconds,
+                "stop_reason": choice.get("finish_reason"),
+            }
+        if r.get("status") == "error":
+            raise RuntimeError(f"The self-hosted LLM failed: {r.get('error')}")
+        if r.get("status") != "processing":
+            raise RuntimeError(f"The self-hosted LLM returned unexpected status: {r!r}")
 
 
 def parse_json(text):

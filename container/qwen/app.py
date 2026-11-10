@@ -20,7 +20,10 @@ from pipeline2.qwen_extract import LLM_BASE_URL, _llm_request, check_llm, extrac
 
 RESULTS_PREFIX = os.environ.get("RESULTS_PREFIX", "results/")
 MAX_BYTES = 10 * 1024 * 1024
-OCR_ENGINE = os.environ.get("OCR_ENGINE", "paddle").lower()      # "paddle" (default) | "surya"
+OCR_ENGINE = os.environ.get("OCR_ENGINE", "paddle").lower()
+# Allowed: "paddle" (pipelines 2,3-old) | "surya" (pipeline 4-old) |
+#          "surya-rules" (pipeline 3-new: Surya 2x + rules, no LLM) |
+#          "surya-hybrid" (pipeline 4-new: Surya 2x + rules + Qwen 4B hybrid)
 
 _s3 = None
 
@@ -36,7 +39,11 @@ def s3():
 def process(data):
     check_llm()   # pipelines 3 & 4: fail fast if the self-hosted server is offline (also /surya/* is there)
     if OCR_ENGINE == "surya":
-        return _process_via_surya_server(data)
+        return _process_via_surya_server(data, "/surya/extract", None)
+    if OCR_ENGINE == "surya-rules":
+        return _process_via_surya_server(data, "/surya-v2/extract", "rules")
+    if OCR_ENGINE == "surya-hybrid":
+        return _process_via_surya_server(data, "/surya-v2/extract", "hybrid")
     started = time.time()
     img = load_image(data)
     rows = run_ocr(img)
@@ -46,12 +53,33 @@ def process(data):
     return result
 
 
-def _process_via_surya_server(data):
-    """Pipeline 4: forward the image to the PC's /surya/extract (via the same self-hosted LLM tunnel)."""
-    resp = _llm_request("/surya/extract", {"image_b64": base64.b64encode(data).decode()}, timeout=840)
-    if "fields" not in resp:
+def _process_via_surya_server(data, endpoint, mode):
+    """Pipelines 3-new / 4-old / 4-new: POST the image to <endpoint>, then poll /surya/jobs/<id>.
+    Short per-request calls so ngrok's ~5 min read timeout doesn't drop the job."""
+    start = time.time()
+    poll_interval = int(os.environ.get("SURYA_POLL_SECONDS", "15"))
+    deadline = int(os.environ.get("SURYA_DEADLINE_SECONDS", "840"))   # under Lambda's 900 s cap
+    body = {"image_b64": base64.b64encode(data).decode()}
+    if mode:
+        body["mode"] = mode
+    resp = _llm_request(endpoint, body, timeout=60)
+    job_id = resp.get("job_id")
+    if not job_id:
         raise RuntimeError(f"Surya server returned an unexpected shape: {str(resp)[:200]}")
-    return resp
+    while True:
+        time.sleep(poll_interval)
+        if time.time() - start > deadline:
+            raise RuntimeError(f"Surya job {job_id} did not finish within {deadline}s")
+        status = _llm_request(f"/surya/jobs/{job_id}", timeout=30)
+        if status.get("status") == "done":
+            result = status["result"]
+            if "fields" not in result:
+                raise RuntimeError(f"Surya server result was missing fields: {str(result)[:200]}")
+            return result
+        if status.get("status") == "error":
+            raise RuntimeError(f"Surya pipeline failed: {status.get('error')}")
+        if status.get("status") != "processing":
+            raise RuntimeError(f"Surya server returned unexpected status: {status!r}")
 
 
 def job_id_from_key(key):
