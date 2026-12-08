@@ -63,7 +63,7 @@ class Ctx:
 def stubbed(monkeypatch):
     bed = FakeBedrock("<think></think>```json\n" + json.dumps(ANSWER) + "\n```")
     monkeypatch.setattr(uapp, "pages", lambda data, max_dpi: [FakeImg(), FakeImg()])
-    monkeypatch.setattr(uapp, "ocr_paddle", lambda img: {
+    monkeypatch.setattr(uapp, "ocr_paddle", lambda img, det_max_side: {
         "rows": [{"text": "TOTAL DUE 1 230.00", "score": 0.99, "x1": 100, "y1": 50, "x2": 400, "y2": 70}],
         "width": 1700})
     monkeypatch.setattr(uapp, "_bedrock", bed)
@@ -82,7 +82,7 @@ def test_pdf_read_all_pages_swapped_and_checked(stubbed):
     assert r["checks"] == {"opening + lines = total due": True, "arrears + current = total due": True,
                            "each row: excl + VAT = incl": True}
     assert len(r["timings"]["ocr_s_per_page"]) == 2 and r["llm"]["output_tokens"] == 1300
-    assert r["extra"][0]["label"] == "Meter" and len(r["pages"]) == 2
+    assert r["extra"][0]["label"] == "Meter" and len(r["pages"]) == 2 and "TOTAL DUE" in r["ocr_text"]
 
 
 def test_non_pdf_rejected(stubbed):

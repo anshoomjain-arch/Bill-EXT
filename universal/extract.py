@@ -44,11 +44,14 @@ def pages(pdf, max_dpi=None, width=None):
     return out
 
 
-def ocr_paddle(img):
+def ocr_paddle(img, det_max_side=None):
+    """det_max_side: find text boxes on a copy scaled to this longest side (saves memory: a full 200 dpi page
+    runs out of Lambda's 3008 MB); text is still read from the full-resolution page. None = full size."""
     import numpy as np
     from billocr.ocr import get_engine
+    det = dict(text_det_limit_type="max", text_det_limit_side_len=det_max_side) if det_max_side else {}
     rows = []
-    for res in get_engine().predict(np.array(img)[:, :, ::-1]):     # BGR, like cv2
+    for res in get_engine().predict(np.array(img)[:, :, ::-1], **det):     # BGR, like cv2
         for text, score, box in zip(res["rec_texts"], res["rec_scores"], res["rec_boxes"]):
             x1, y1, x2, y2 = (int(v) for v in box)
             rows.append({"text": text, "score": round(float(score), 3), "x1": x1, "y1": y1, "x2": x2, "y2": y2})

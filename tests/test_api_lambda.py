@@ -130,3 +130,13 @@ def test_pdf_stack_accepts_only_pdf(fake, monkeypatch):
     assert code == 201 and body["upload"]["fields"]["key"].endswith(".pdf")
     code, body = call("POST /jobs", {"content_type": "image/png"})
     assert code == 400 and body["error"] == "Only PDF files are accepted"
+
+
+def test_crashed_reader_reported_as_error(fake, monkeypatch):
+    jid, old = "b" * 32, "c" * 32
+    fake.objects["bills-bucket", f"uploads/{jid}.pdf"] = b"%PDF"
+    fake.objects["bills-bucket", f"uploads/{old}.pdf"] = b"%PDF"
+    monkeypatch.setattr(FakeS3, "modified", {f"uploads/{old}.pdf": NOW - api.timedelta(minutes=20)})
+    assert call("GET /jobs/{job_id}", job_id=jid)[1]["status"] == "processing"
+    code, body = call("GET /jobs/{job_id}", job_id=old)
+    assert code == 200 and body["status"] == "error" and "without a result" in body["error"]

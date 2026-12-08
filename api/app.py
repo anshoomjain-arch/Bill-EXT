@@ -90,6 +90,12 @@ def create_job(event):
     return response(201, {"job_id": job_id, "upload": upload})
 
 
+def upload_is_stale(job_id):
+    """Upload older than the reader's longest run (15 min) and still no result."""
+    ups = s3().list_objects_v2(Bucket=BUCKET, Prefix=f"uploads/{job_id}.").get("Contents", [])
+    return bool(ups) and ups[0]["LastModified"] < datetime.now(timezone.utc) - ACTIVE_WINDOW
+
+
 def get_job(job_id):
     if not JOB_ID.fullmatch(job_id or ""):
         return response(404, {"error": "Unknown job"})
@@ -97,6 +103,9 @@ def get_job(job_id):
         obj = s3().get_object(Bucket=BUCKET, Key=f"results/{job_id}.json")
     except ClientError as e:
         if e.response["Error"]["Code"] in ("NoSuchKey", "404"):
+            if upload_is_stale(job_id):   # reader crashed (e.g. out of memory) and wrote no result
+                return response(200, {"job_id": job_id, "status": "error",
+                                      "error": "The bill could not be read (the reader stopped without a result)."})
             return response(200, {"job_id": job_id, "status": "processing"})
         raise
     return response(200, json.loads(obj["Body"].read()))

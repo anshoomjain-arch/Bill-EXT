@@ -27,6 +27,7 @@ MAX_PAGES = int(os.environ.get("MAX_PAGES", "4"))
 KNOWN_CUSTOMERS = parse_known(os.environ.get("KNOWN_CUSTOMERS"))
 QWEN_MODEL_ID = os.environ.get("QWEN_MODEL_ID", MODEL_ID)
 BEDROCK_REGION = os.environ.get("BEDROCK_REGION", "ap-southeast-2")
+DET_MAX_SIDE = int(os.environ.get("DET_MAX_SIDE", "1280")) or None
 RESERVE_MS = 60_000   # time kept back for the Qwen call and writing the result
 
 _s3 = _bedrock = None
@@ -66,9 +67,10 @@ def process(data, context=None):
             raise TimeoutError(f"Out of time before page {i} of {len(imgs)} "
                                f"(OCR took {timings['ocr_s_per_page']} s per page at {MAX_DPI} dpi)")
         t = time.time()
-        ocr_pages.append(ocr_paddle(img))
+        ocr_pages.append(ocr_paddle(img, DET_MAX_SIDE))
         timings["ocr_s_per_page"].append(round(time.time() - t, 1))
-    answer, usage = call_qwen(build_prompt(bill_text(ocr_pages)), bedrock(), QWEN_MODEL_ID)
+    text = bill_text(ocr_pages)
+    answer, usage = call_qwen(build_prompt(text), bedrock(), QWEN_MODEL_ID)
     timings["qwen_s"] = usage["seconds"]
     if "_error" in answer:
         raise ValueError(f"The model did not return usable JSON ({answer['_error']})")
@@ -76,6 +78,7 @@ def process(data, context=None):
     return {"header": answer.get("header", {}), "line_items": answer.get("line_items", []),
             "extra": answer.get("extra", []), "checks": checks(answer),
             "pages": [{"size": list(im.size), "lines": len(p["rows"])} for im, p in zip(imgs, ocr_pages)],
+            "ocr_text": text,   # what Qwen saw: lets a person check every value
             "timings": timings, "llm": {"model": QWEN_MODEL_ID, "input_tokens": usage["in"],
                                         "output_tokens": usage["out"], "stop": usage["stop"]}}
 
