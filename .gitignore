@@ -25,3 +25,7 @@ models/
 
 # local-only tools (Lambda runtime emulator)
 .tools/
+
+# real supplier bills (VAT numbers, bank details): never commit
+samples/New bills/
+experiments/phase0/out/
