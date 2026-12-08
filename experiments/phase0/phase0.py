@@ -125,7 +125,7 @@ def cmd_extract(opts, runs):
     for opt in opts:
         for f in sorted(OUT.glob(f"{OCR_OF.get(opt, opt)}__*.json")):
             data = json.loads(f.read_text(encoding="utf-8"))
-            prompt = ("/no_think\nSchema (JSON):\n" + json.dumps(SCHEMA, indent=1) + "\n\n" + (RULES_V2 if PROMPT == "v2" else RULES) +
+            prompt = ("/no_think\nSchema (JSON):\n" + json.dumps(SCHEMA, indent=1) + "\n\n" + (RULES if PROMPT == "v1" else RULES_V2) +
                       "\n\nOCR text:\n" + bill_text(opt, data))
             for run in range(runs):
                 jobs.append((opt, f.stem.split("__", 1)[1], run, prompt))
@@ -217,7 +217,9 @@ def cmd_score():
         opt, bill_stem, run = f.stem.split("__")
         bill = bill_stem + ".pdf"
         d = json.loads(f.read_text(encoding="utf-8"))
-        a, g = apply_company_config(d["answer"], KNOWN_CUSTOMERS), gt[bill]
+        ocr = json.loads((OUT / f"{OCR_OF.get(opt, opt)}__{bill_stem}.json").read_text(encoding="utf-8"))
+        text = d["answer"].get("ocr_text") or " ".join(r["text"] for pg in ocr["pages"] for r in pg["rows"])
+        a, g = apply_company_config(d["answer"], KNOWN_CUSTOMERS, text), gt[bill]
         if "_error" in a:
             rows.setdefault(opt, []).append({"bill": bill, "run": run, "error": a["_error"], "usage": d["usage"]})
             continue

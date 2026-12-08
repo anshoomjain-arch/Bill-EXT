@@ -86,7 +86,7 @@ SCHEMA = {
         "document_date": "invoice/statement/account date, YYYY-MM-DD",
         "billing_month": "month the bill is for, YYYY-MM",
         "due_date": "ONLY a printed due date / 'pay on or before' date, YYYY-MM-DD; 'payments up to' or 'received up to' are NOT due dates; null if none",
-        "opening_balance": "balance brought forward / opening balance before this period's payments, number",
+        "opening_balance": "balance brought forward / opening balance before this period's payments, number; on a balance b/f row with several columns take its final AMOUNT column, not excl-VAT or VAT",
         "arrears": "arrears / overdue amount as printed in the summary, number; null if not printed",
         "current_charges": "this period's charges including VAT, number",
         "amount_excl_vat": "printed total excluding VAT, number; null if no such total is printed",
@@ -194,8 +194,10 @@ def parse_known(spec):
     return [tuple(x.strip().split("|")) for x in (spec or "").split(";") if x.strip()]
 
 
-def apply_company_config(ans, known):
-    """If the model put one of our own entities in the supplier slot, swap supplier and customer."""
+def apply_company_config(ans, known, ocr_text=None):
+    """Our own entities are the customer on every bill. If the model put one of them in the supplier slot,
+    swap supplier and customer. If it named someone else as customer but the bill text names one of ours
+    (e.g. it took "Customer Name:" on a bank deposit slip), use ours."""
     h = ans.get("header", {})
     for name, vat in known:
         if (text_key(h.get("supplier_name")) or "").startswith(text_key(name)) and \
@@ -203,4 +205,9 @@ def apply_company_config(ans, known):
             h["supplier_name"], h["customer_name"] = h.get("customer_name"), h.get("supplier_name")
         if re.sub(r"\D", "", str(h.get("supplier_vat_no") or "")) == vat:
             h["supplier_vat_no"], h["customer_vat_no"] = h.get("customer_vat_no"), h.get("supplier_vat_no")
+    if ocr_text and known:
+        ours = [(n, v) for n, v in known if text_key(n) in (text_key(ocr_text) or "")]
+        cust = text_key(h.get("customer_name")) or ""
+        if ours and not any(cust.startswith(text_key(n)) for n, _ in known):
+            h["customer_name"] = ours[0][0]
     return ans

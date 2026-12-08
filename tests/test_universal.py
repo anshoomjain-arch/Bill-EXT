@@ -124,3 +124,12 @@ def test_checks_flag_wrong_total():
     c = ux.checks({"header": {"opening_balance": 0, "total_due": 999},
                    "line_items": [{"amount_incl_vat": "500.00-"}, {"amount_incl_vat": 1000}]})
     assert c == {"opening + lines = total due": False}
+
+
+def test_company_config_fills_our_name_when_text_names_us():
+    a = {"header": {"supplier_name": "Acme", "customer_name": "Acme Fund (bank account holder)"}}
+    ux.apply_company_config(a, ux.parse_known("Our Towers|4999999999"), "TENANT OUR TOWERS (PTY) LTD ...")
+    assert a["header"]["customer_name"] == "Our Towers"
+    b = {"header": {"supplier_name": "Acme", "customer_name": "Someone"}}
+    ux.apply_company_config(b, ux.parse_known("Our Towers|4999999999"), "no mention of us")
+    assert b["header"]["customer_name"] == "Someone"

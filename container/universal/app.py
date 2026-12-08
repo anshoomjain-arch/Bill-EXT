@@ -74,7 +74,7 @@ def process(data, context=None):
     timings["qwen_s"] = usage["seconds"]
     if "_error" in answer:
         raise ValueError(f"The model did not return usable JSON ({answer['_error']})")
-    answer = apply_company_config(answer, KNOWN_CUSTOMERS)
+    answer = apply_company_config(answer, KNOWN_CUSTOMERS, text)
     return {"header": answer.get("header", {}), "line_items": answer.get("line_items", []),
             "extra": answer.get("extra", []), "checks": checks(answer),
             "pages": [{"size": list(im.size), "lines": len(p["rows"])} for im, p in zip(imgs, ocr_pages)],
