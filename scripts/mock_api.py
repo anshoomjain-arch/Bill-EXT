@@ -1,18 +1,10 @@
 """
-Local stand-in for both backends (API Gateway + S3 + OCR Lambda), to try the web UI without AWS.
+Local stand-in for the universal pipeline (API Gateway + S3 + reader Lambda), to try the web UI without AWS.
 
-    python scripts/mock_api.py            # instant canned results for both pipelines
-    python scripts/mock_api.py --single   # only pipeline 1 (as the site works without BILL_QWEN_API_URL)
-    python scripts/mock_api.py --local    # also pipeline 3 (self-hosted LLM), canned
-    python scripts/mock_api.py --surya    # also pipeline 4 (Surya + self-hosted LLM), canned
-    python scripts/mock_api.py --real     # real PaddleOCR (+ real Qwen on Bedrock for pipeline 2)
+    python scripts/mock_api.py            # instant canned result (made-up bill)
+    python scripts/mock_api.py --real     # real PaddleOCR + real Qwen3 32B on Bedrock (container/universal/app.py)
 Then open http://localhost:8765
-
-Pipelines are served at /jobs (1), /qwen/jobs (2), /local/jobs (3), /surya/jobs (4). The canned
-LLM answers are the pipeline 1 result with a few values changed and made-up token counts, to
-exercise the comparison.
 """
-import copy
 import json
 import sys
 import threading
@@ -24,62 +16,45 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from billocr.extract import extract, to_json  # noqa: E402
-from billocr.ocr import load_image, read_csv  # noqa: E402
 
 PORT = 8765
 REAL = "--real" in sys.argv
-SINGLE = "--single" in sys.argv
-LOCAL = "--local" in sys.argv
-SURYA = "--surya" in sys.argv
 PROCESSING_POLLS = 1           # polls answered "processing" before the canned result appears
-jobs = {}                      # job_id -> {"pipeline", "polls", "result"}
+jobs = {}                      # job_id -> {"polls", "result"}
 
-FAKE_LLM = {"model_id": "qwen.qwen3-32b-v1:0", "calls": 3, "usable_answers": 3,
-            "input_tokens": 6123, "output_tokens": 1456,
-            "total_tokens": 7579, "latency_ms": 41234, "seconds": 41.5, "stop_reason": "end_turn"}
-FAKE_LOCAL_LLM = {"model_id": "qwen3-vl", "calls": 1, "usable_answers": 1,
-                  "input_tokens": 5100, "output_tokens": 1300,
-                  "total_tokens": 6400, "latency_ms": 23500, "seconds": 23.5, "stop_reason": "stop"}
-FAKE_SURYA_LLM = {"model_id": "qwen3:4b-instruct-2507-q4_K_M", "calls": 1, "usable_answers": 1,
-                  "input_tokens": 6491, "output_tokens": 1010,
-                  "total_tokens": 7501, "latency_ms": 296000, "seconds": 296.3, "stop_reason": "stop"}
-
-
-def canned(pipeline, img):
-    result = to_json(extract(read_csv(ROOT / "samples" / "ocr_result.csv"), img))
-    if pipeline == "rules":
-        return result
-    q = copy.deepcopy(result)
-    for f in q["fields"]:
-        if f["field"] == "Consumer Address":
-            f["value"] += " KANPUR NAGAR UP IND"
-        elif f["field"] == "Billing Period (Months)":
-            f["value"] = None
-        elif f["field"] == "Mobile Number" and pipeline in ("local", "surya"):
-            f["value"] = None
-        elif f["field"] == "Consumer Name" and pipeline == "surya":
-            f["value"] = "Mr. RAKANA GUPTA"             # Surya-specific misread, exercises mismatch rendering
-    llm = {"local": FAKE_LOCAL_LLM, "surya": FAKE_SURYA_LLM}.get(pipeline, FAKE_LLM)
-    return {"fields": q["fields"], "summary": {"values_filled": sum(f["value"] is not None for f in q["fields"])},
-            "llm": llm, "ocr_seconds": 90.0 if pipeline == "surya" else 1.0}
+# made-up bill: no real supplier data in the repo
+CANNED = {
+    "header": {"supplier_name": "Acme Property Fund", "supplier_vat_no": "4111111111",
+               "customer_name": "Our Towers (Pty) Ltd", "customer_vat_no": "4999999999", "site_ref": "12345",
+               "document_number": "INV-0001", "account_number": "ACC001", "document_date": "2026-03-31",
+               "billing_month": "2026-03", "due_date": None, "opening_balance": 1000.0, "arrears": 1000.0,
+               "current_charges": 230.0, "amount_excl_vat": 200.0, "vat_total": 30.0, "total_due": 1230.0,
+               "kwh_consumed": 150, "bank_name": "Example Bank", "bank_account_no": "123456789",
+               "payment_reference": "ACC001"},
+    "line_items": [{"date": "2026-03-31", "description": "Electricity 150 kWh", "category": "electricity",
+                    "quantity": 150, "amount_excl_vat": 200.0, "vat": 30.0, "amount_incl_vat": 230.0}],
+    "extra": [{"label": "Meter no.", "value": "M-778", "page": 1}],
+    "checks": {"opening + lines = total due": True, "arrears + current = total due": True,
+               "each row: excl + VAT = incl": True},
+    "pages": [{"size": [1700, 2200], "lines": 42}],
+    "ocr_text": "===== PAGE 1 =====\n[y=50] (x=100-400) TAX INVOICE",
+    "timings": {"render_s": 0.2, "ocr_s_per_page": [60.0], "qwen_s": 3.1},
+    "llm": {"model": "qwen.qwen3-32b-v1:0", "input_tokens": 4100, "output_tokens": 1300, "stop": "end_turn"},
+}
 
 
 def process(job_id, data):
-    pipeline = jobs[job_id]["pipeline"]
     try:
         if REAL:
-            if pipeline == "rules":
-                from billocr import process_image
-                result = process_image(data)
-            else:
-                import importlib.util
-                spec = importlib.util.spec_from_file_location("qwen_app", ROOT / "container" / "qwen" / "app.py")
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                result = mod.process(data)
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("universal_app", ROOT / "container" / "universal" / "app.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            result = mod.process(data)
         else:
-            result = canned(pipeline, load_image(data))   # same image validation as the real Lambda
+            if not data.startswith(b"%PDF"):          # same check as the real Lambda
+                raise ValueError("Only PDF bills are accepted")
+            result = CANNED
         jobs[job_id]["result"] = {"job_id": job_id, "status": "done", "result": result, "seconds": 1.0}
     except Exception as e:
         jobs[job_id]["result"] = {"job_id": job_id, "status": "error", "error": str(e)}
@@ -100,28 +75,18 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def route(self):
-        """('/qwen/jobs/x') -> ('qwen', '/jobs/x'); same for /local/ and /surya/"""
-        for name in ("qwen", "local", "surya"):
-            if self.path.startswith(f"/{name}/"):
-                return name, self.path[len(name) + 1:]
-        return "rules", self.path
-
     def do_POST(self):
-        pipeline, path = self.route()
-        length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(length)
-        if path == "/jobs":
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/jobs":
             ct = json.loads(body or b"{}").get("content_type")
-            if ct not in ("image/png", "image/jpeg"):
-                return self.send_json(400, {"error": "Only PNG or JPEG images are accepted"})
+            if ct != "application/pdf":
+                return self.send_json(400, {"error": "Only PDF files are accepted"})
             job_id = uuid.uuid4().hex
-            jobs[job_id] = {"pipeline": pipeline, "polls": 0, "result": None}
-            prefix = "" if pipeline == "rules" else f"/{pipeline}"
+            jobs[job_id] = {"polls": 0, "result": None}
             return self.send_json(201, {"job_id": job_id, "upload": {
-                "url": f"http://{self.headers['Host']}{prefix}/mock-s3",
-                "fields": {"key": f"uploads/{job_id}.png", "Content-Type": ct, "policy": "mock"}}})
-        if path == "/mock-s3":
+                "url": f"http://{self.headers['Host']}/mock-s3",
+                "fields": {"key": f"uploads/{job_id}.pdf", "Content-Type": ct, "policy": "mock"}}})
+        if self.path == "/mock-s3":
             msg = BytesParser(policy=HTTP).parsebytes(
                 b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
             parts = {p.get_param("name", header="content-disposition"): p for p in msg.iter_parts()}
@@ -136,20 +101,16 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(404, {"error": "Not found"})
 
     def do_GET(self):
-        pipeline, path = self.route()
-        if path.startswith("/jobs/"):
-            job = jobs.get(path.split("/")[2])
-            if not job or job["pipeline"] != pipeline:
+        if self.path.startswith("/jobs/"):
+            job = jobs.get(self.path.split("/")[2])
+            if not job:
                 return self.send_json(404, {"error": "Unknown job"})
             job["polls"] += 1
             if job["result"] is None or job["polls"] <= PROCESSING_POLLS:
                 return self.send_json(200, {"status": "processing"})
             return self.send_json(200, job["result"])
-        if path.startswith("/config.js"):
-            js = (f'window.BILL_API_URL = "";\nwindow.BILL_QWEN_API_URL = "{"" if SINGLE else "/qwen"}";\n'
-                  f'window.BILL_LOCAL_API_URL = "{"/local" if LOCAL and not SINGLE else ""}";\n'
-                  f'window.BILL_SURYA_API_URL = "{"/surya" if SURYA and not SINGLE else ""}";\n')
-            data = js.encode()
+        if self.path.startswith("/config.js"):
+            data = b'window.BILL_API_URL = "";\n'
             self.send_response(200)
             self.send_header("Content-Type", "application/javascript")
             self.send_header("Content-Length", str(len(data)))
@@ -165,6 +126,5 @@ def serve(port=PORT):
 
 
 if __name__ == "__main__":
-    mode = "real OCR" if REAL else "canned results"
-    print(f"Mock API ({mode}, {'pipeline 1 only' if SINGLE else 'both pipelines'}) on http://localhost:{PORT}")
+    print(f"Mock API ({'real OCR + Qwen' if REAL else 'canned result'}) on http://localhost:{PORT}")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

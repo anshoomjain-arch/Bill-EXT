@@ -89,18 +89,20 @@ button.secondary { background: transparent; color: var(--accent); border: 1px so
 table { width: 100%; border-collapse: collapse; font-size: .92rem; }
 th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { background: var(--section-bg); font-weight: 600; white-space: nowrap; }
-#fields td:first-child { color: var(--muted); white-space: nowrap; }
-#fields td:nth-child(3) { font-variant-numeric: tabular-nums; }
+#header td:first-child { color: var(--muted); white-space: nowrap; width: 40%; }
 td.empty { color: var(--muted); font-style: italic; }
 
-/* two pipelines */
-#pipelines { margin-top: 10px; }
-.pipe { margin: 6px 0; }
-.pipe-name { display: inline-block; min-width: 190px; font-weight: 600; }
-.pipe .error { color: var(--review-ink); font-weight: 600; }
-td.match { color: var(--pass-ink); font-weight: 700; text-align: center; }
-td.differ { color: var(--review-ink); font-weight: 700; text-align: center; }
-tr.differ-row td { background: var(--review-bg); }
+/* checks, numbers, OCR text */
+.checks { list-style: none; padding: 0; margin: 0; }
+.checks li { display: inline-block; margin: 0 8px 8px 0; padding: 4px 10px; border-radius: 6px; background: var(--section-bg); }
+.checks li.pass { background: var(--pass-bg); color: var(--pass-ink); font-weight: 600; }
+.checks li.review { background: var(--review-bg); color: var(--review-ink); font-weight: 600; }
+th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.results-head button + button { margin-left: 8px; }
+details { margin-top: 24px; }
+summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+pre { white-space: pre-wrap; font-size: .8rem; background: var(--section-bg); padding: 12px; border-radius: 8px;
+      max-height: 400px; overflow: auto; }
 
 /* LLM usage */
 .llm {
@@ -114,6 +116,5 @@ tr.differ-row td { background: var(--review-bg); }
 .llm dd { margin: 2px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
 @media (max-width: 600px) {
-  #fields td:first-child, #fields th:first-child { display: none; }
-  .pipe-name { display: block; }
+  #lines td:nth-child(1), #lines th:nth-child(1), #lines td:nth-child(4), #lines th:nth-child(4) { display: none; }
 }

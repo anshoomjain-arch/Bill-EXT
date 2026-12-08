@@ -1,11 +1,9 @@
 """
 Deploy web/ to Amplify Hosting (manual zip deployment, no git connection).
 
-    python scripts/deploy_web.py <api url> [amplify app id] [--qwen-api <pipeline 2 api url>]
-                                 [--local-api <pipeline 3 api url>] [--surya-api <pipeline 4 api url>]
+    python scripts/deploy_web.py <universal pipeline api url> [amplify app id]
 
 Without an app id, an Amplify app "bill-ocr-demo" with branch "main" is created (or reused).
-Pipelines 2-4 are shown only when their --qwen-api / --local-api / --surya-api URL is given.
 AWS account / profile / region come from the environment (see scripts/aws_env.py).
 """
 import io
@@ -23,16 +21,6 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 
 amp = aws_session().client("amplify")
 args = sys.argv[1:]
-def option(name):
-    if name not in args:
-        return ""
-    i = args.index(name)
-    value = args[i + 1].rstrip("/")
-    del args[i:i + 2]
-    return value
-
-
-qwen_url, local_url, surya_url = option("--qwen-api"), option("--local-api"), option("--surya-api")
 api_url = args[0].rstrip("/")
 
 if len(args) > 1:
@@ -47,12 +35,9 @@ except amp.exceptions.NotFoundException:
 
 buf = io.BytesIO()
 with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-    for f in sorted(WEB.rglob("*")):           # rglob: web/vendor/ (pdf.js) too
+    for f in sorted(WEB.rglob("*")):
         if f.name == "config.js":
-            z.writestr("config.js", f'window.BILL_API_URL = "{api_url}";\n'
-                                    f'window.BILL_QWEN_API_URL = "{qwen_url}";\n'
-                                    f'window.BILL_LOCAL_API_URL = "{local_url}";\n'
-                                    f'window.BILL_SURYA_API_URL = "{surya_url}";\n')
+            z.writestr("config.js", f'window.BILL_API_URL = "{api_url}";\n')
         elif f.is_file():
             z.write(f, f.relative_to(WEB).as_posix())
 

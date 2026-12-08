@@ -1,28 +1,28 @@
 """
-Web UI end-to-end in a headless browser against scripts/mock_api.py (canned OCR results).
+Web UI end-to-end in a headless browser against scripts/mock_api.py (canned universal-pipeline result).
 
 Browser: Microsoft Edge on Windows (always installed there), Playwright's bundled Chromium
 elsewhere (run `python -m playwright install chromium` once). Override with BILL_TEST_BROWSER=
 msedge | chrome | chromium.
 """
+import json
 import os
 import sys
 
 import pytest
 
-from conftest import ROOT, SAMPLES
+from conftest import ROOT
 
 pw = pytest.importorskip("playwright.sync_api")
 sys.path.insert(0, str(ROOT / "scripts"))
 import mock_api  # noqa: E402
 
 PORT = 8766
-IMAGE = SAMPLES / "electricity_bill_sample.png"
+PDF = {"name": "bill.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.7 made-up bill"}
 
 
 @pytest.fixture(scope="module")
 def server():
-    mock_api.PORT = PORT
     srv = mock_api.serve(PORT)
     yield f"http://127.0.0.1:{PORT}"
     srv.shutdown()
@@ -37,211 +37,69 @@ def browser():
         b.close()
 
 
-def open_page(browser, server, single):
-    mock_api.SINGLE = single
+@pytest.fixture
+def page(browser, server):
     ctx = browser.new_context(accept_downloads=True)
     pg = ctx.new_page()
     pg.add_init_script("window.BILL_POLL_MS = 200;")
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(server)
-    return ctx, pg, errors
-
-
-@pytest.fixture
-def page(browser, server):
-    """Pipeline 1 only - how the live site behaves without BILL_QWEN_API_URL."""
-    ctx, pg, errors = open_page(browser, server, single=True)
     yield pg
     ctx.close()
     assert not errors, errors
 
 
-@pytest.fixture
-def dual(browser, server):
-    """Both pipelines."""
-    ctx, pg, errors = open_page(browser, server, single=False)
-    yield pg
-    ctx.close()
-    mock_api.SINGLE = False
-    assert not errors, errors
+def rows(page, table):
+    r = page.locator(f"#{table} tbody tr")
+    return [r.nth(i).locator("td").all_inner_texts() for i in range(r.count())]
 
 
-def upload(page, **file):
-    page.set_input_files("#file", **file) if file else page.set_input_files("#file", str(IMAGE))
+def upload(page, file=PDF):
+    page.set_input_files("#file", files=[file])
     page.click("#submit")
 
 
-def table(page):
-    rows = page.locator("#fields tbody tr")
-    return {tuple(r[:2]): r[2:] for r in (rows.nth(i).locator("td").all_inner_texts() for i in range(rows.count()))}
-
-
-# ---------------------------------------------------------------- pipeline 1 only
-def test_upload_shows_table_matching_sample_output(page, expected):
+def test_pdf_result_shows_header_lines_extras_checks(page):
     upload(page)
     page.wait_for_selector("#results:not([hidden])", timeout=15000)
-    assert page.locator("#fields thead th").all_inner_texts() == ["Section", "Field Name", "Extracted Value"]
-    got = table(page)
-    assert len(got) == len(expected["fields"]) == 69
-    assert got["2. Consumer & Connection", "Account Number"] == ["1257530000"]
-    assert got["2. Consumer & Connection", "Consumer Name"] == ["Mrs. RANJANA GUPTA"]
-    assert got["3. Billing & Payment", "Bill Date"] == ["1-Sep-2025"]
-    assert got["3. Billing & Payment", "Total Payable Amount"] == ["16,599"]
-    assert got["4. Electricity Charges", "Energy Charges - Gross"] == ["5,540.35"]
-    assert got["4. Electricity Charges", "Green Energy Charges - Subsidy"] == ["—"]
-    assert page.inner_text("#summary") == "63 values filled"
-    assert page.locator("#llm").is_hidden() and page.locator("#pipelines").is_hidden()
+    header = dict(rows(page, "header"))
+    assert len(header) == 20
+    assert header["Supplier"] == "Acme Property Fund" and header["Customer"] == "Our Towers (Pty) Ltd"
+    assert header["Total due"] == "1,230.00"
+    assert header["Due date"] == "—"
+    lines = rows(page, "lines")
+    assert len(lines) == 1 and lines[0][1] == "Electricity 150 kWh" and lines[0][2] == "electricity"
+    assert rows(page, "extra") == [["Meter no.", "M-778", "1"]]
+    checks = page.locator("#checks li.pass").all_inner_texts()
+    assert len(checks) == 3 and "opening + lines = total due" in checks[0]
+    assert "Pages" in page.inner_text("#stats") and "4100 / 1300" in page.inner_text("#stats")
     assert page.inner_text("#status").startswith("Done")
+    page.click("#ocr summary")
+    assert "TAX INVOICE" in page.inner_text("#ocr-text")
 
 
-def test_corrupt_image_shows_error(page):
-    upload(page, files={"name": "bill.png", "mimeType": "image/png", "buffer": b"not an image"})
+def test_non_pdf_refused_before_upload(page):
+    page.set_input_files("#file", files=[{"name": "bill.png", "mimeType": "image/png", "buffer": b"\x89PNG"}])
+    assert page.inner_text("#status") == "Please choose a PDF file."
+    assert page.locator("#submit").is_disabled()
+
+
+def test_server_error_shown(page):
+    upload(page, {"name": "bill.pdf", "mimeType": "application/pdf", "buffer": b"not really a pdf"})
     page.wait_for_selector("#status.error", timeout=15000)
-    assert "Could not read the image" in page.inner_text("#status")
+    assert "Only PDF bills are accepted" in page.inner_text("#status")
     assert page.locator("#results").is_hidden()
 
 
-def test_pdf_page_1_is_converted_and_extracted(page, expected, tmp_path):
-    from PIL import Image
-    pdf = tmp_path / "bill.pdf"
-    with Image.open(IMAGE) as im:
-        im.convert("RGB").save(pdf, resolution=150)  # one-page PDF of the sample bill
-    page.set_input_files("#file", str(pdf))
-    page.wait_for_selector("#submit:not([disabled])", timeout=30000)
-    assert page.inner_text("#status") == "PDF converted to an image."
-    assert page.locator("#preview").is_visible()
-    page.click("#submit")
-    page.wait_for_selector("#results:not([hidden])", timeout=15000)
-    got = table(page)                                   # the mock rejects anything that is not a real image
-    assert len(got) == len(expected["fields"]) == 69
-    assert got["2. Consumer & Connection", "Account Number"] == ["1257530000"]
-
-
-def test_multi_page_pdf_uses_page_1(page, tmp_path):
-    from PIL import Image
-    pdf = tmp_path / "two.pdf"
-    with Image.open(IMAGE) as im:
-        rgb = im.convert("RGB")
-        rgb.save(pdf, save_all=True, append_images=[Image.new("RGB", rgb.size, "white")])
-    page.set_input_files("#file", str(pdf))
-    page.wait_for_selector("#submit:not([disabled])", timeout=30000)
-    assert page.inner_text("#status") == "Using page 1 of 2 of the PDF."
-
-
-def test_broken_pdf_shows_error_before_upload(page):
-    page.set_input_files("#file", files={"name": "bill.pdf", "mimeType": "application/pdf", "buffer": b"%PDF"})
-    page.wait_for_selector("#status.error", timeout=15000)
-    assert "Could not read the PDF" in page.inner_text("#status")
-    assert page.locator("#submit").is_disabled()
-
-
-def test_other_file_types_rejected(page):
-    page.set_input_files("#file", files={"name": "bill.txt", "mimeType": "text/plain", "buffer": b"hi"})
-    assert page.locator("#submit").is_disabled()
-    assert "PNG, JPEG or PDF" in page.inner_text("#status")
-
-
-def test_csv_download(page):
+def test_downloads(page, tmp_path):
     upload(page)
     page.wait_for_selector("#results:not([hidden])", timeout=15000)
     with page.expect_download() as d:
-        page.click("#download")
-    text = open(d.value.path(), encoding="utf-8-sig").read().splitlines()
-    assert text[0] == '"Section","Field Name","Extracted Value"'
-    assert '"2. Consumer & Connection","Account Number","1257530000"' in text
-    assert len(text) == 70
-
-
-# ---------------------------------------------------------------- both pipelines
-def wait_both_done(pg):
-    # finished = status text present and no spinner (covers done and any error message)
-    pg.wait_for_function("['status-rules','status-qwen'].every(id => { const e = document.getElementById(id);"
-                         " return e.textContent && !e.querySelector('.spinner'); })", timeout=20000)
-
-
-def test_dual_compares_both_pipelines(dual):
-    upload(dual)
-    wait_both_done(dual)
-    assert dual.inner_text("#status-rules").startswith("Done")
-    assert dual.inner_text("#status-qwen").startswith("Done")
-    assert dual.locator("#fields thead th").all_inner_texts() == [
-        "Section", "Field Name", "Rules (pipeline 1)", "Qwen (pipeline 2)", "Match"]
-    got = table(dual)
-    assert len(got) == 69
-    assert got["3. Billing & Payment", "Total Payable Amount"] == ["16,599", "16,599", "✓"]
-    addr = got["2. Consumer & Connection", "Consumer Address"]
-    assert addr[1].endswith("UP IND") and addr[2] == "✗"
-    assert got["3. Billing & Payment", "Billing Period (Months)"] == ["1", "—", "✗"]
-    assert dual.locator("tr.differ-row").count() == 2
-    assert dual.inner_text("#summary") == ("Rules: 63 values filled · Qwen: 62 values filled · "
-                                           "same value on 67/69 fields")
-
-
-def test_dual_shows_llm_token_usage(dual):
-    upload(dual)
-    wait_both_done(dual)
-    assert dual.locator("#llm").is_visible()
-    assert dual.inner_text("#llm-model") == "qwen.qwen3-32b-v1:0"
-    assert dual.inner_text("#llm-calls") == "3 (majority vote)"
-    assert dual.inner_text("#llm-in") == "6,123"
-    assert dual.inner_text("#llm-out") == "1,456"
-    assert dual.inner_text("#llm-total") == "7,579"
-    assert dual.inner_text("#llm-time") == "41.2 s"
-    assert dual.inner_text("#llm-ocr") == "1.0 s"
-
-
-def test_dual_csv_has_both_columns(dual):
-    upload(dual)
-    wait_both_done(dual)
-    with dual.expect_download() as d:
-        dual.click("#download")
-    text = open(d.value.path(), encoding="utf-8-sig").read().splitlines()
-    assert text[0] == '"Section","Field Name","Rules (pipeline 1)","Qwen (pipeline 2)"'
-    assert '"3. Billing & Payment","Billing Period (Months)","1",""' in text
-
-
-def test_qwen_failure_does_not_block_rules_result(dual):
-    dual.route("**/qwen/jobs", lambda route: route.fulfill(
-        status=500, content_type="application/json", body='{"error": "Pipeline 2 is down"}'))
-    upload(dual)
-    wait_both_done(dual)
-    assert dual.inner_text("#status-rules").startswith("Done")
-    assert "Pipeline 2 is down" in dual.inner_text("#status-qwen")
-    got = table(dual)
-    assert got["3. Billing & Payment", "Total Payable Amount"][0] == "16,599"
-    assert dual.locator("#llm").is_hidden()
-    assert dual.inner_text("#summary") == "Rules: 63 values filled"
-
-
-# ---------------------------------------------------------------- three pipelines (pipeline 4 = Surya + Qwen 4B)
-@pytest.fixture
-def quad(browser, server):
-    """Rules + Qwen on Bedrock + Surya hybrid (pipeline 3 was removed from the UI)."""
-    mock_api.SURYA = True
-    ctx, pg, errors = open_page(browser, server, single=False)
-    yield pg
-    ctx.close()
-    mock_api.SURYA = False
-    assert not errors, errors
-
-
-def test_surya_compares_three_pipelines(quad):
-    upload(quad)
-    quad.wait_for_function("['status-rules','status-qwen','status-surya'].every(id => {"
-                           " const e = document.getElementById(id);"
-                           " return e.textContent && !e.querySelector('.spinner'); })", timeout=20000)
-    assert quad.inner_text("#status-surya").startswith("Done")
-    assert quad.locator("#fields thead th").all_inner_texts() == [
-        "Section", "Field Name", "Rules (pipeline 1)", "Qwen (pipeline 2)",
-        "Surya 2× + rules + Qwen 4B + validators (pipeline 4)", "Match"]
-    assert quad.inner_text("#llm4-model") == "qwen3:4b-instruct-2507-q4_K_M"
-    assert quad.inner_text("#llm4-in") == "6,491"
-    assert quad.inner_text("#llm4-ocr") == "90.0 s"
-
-
-def test_pipeline_4_hidden_when_not_configured(dual):
-    assert dual.locator("#pipe-surya").is_hidden()
-    upload(dual)
-    wait_both_done(dual)
-    assert dual.locator("#pipe-surya").is_hidden() and dual.locator("#llm4").is_hidden()
+        page.click("#download-json")
+    data = json.loads(open(d.value.path(), encoding="utf-8").read())
+    assert data["header"]["total_due"] == 1230.0 and len(data["line_items"]) == 1
+    with page.expect_download() as d:
+        page.click("#download-csv")
+    csv = open(d.value.path(), encoding="utf-8-sig").read()
+    assert '"Bill details","Supplier","Acme Property Fund"' in csv and '"Other values","Meter no.","M-778"' in csv

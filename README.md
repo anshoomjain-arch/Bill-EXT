@@ -62,9 +62,9 @@ flowchart LR
    `{"status": "error", "error": "..."}`.
 5. The page polls **`GET /jobs/<job_id>`** every 5 s until the status is not `processing`.
 
-**PDFs** are handled in the browser only: the page renders page 1 to a ~200 DPI PNG with pdf.js
-([web/vendor/pdfjs/](web/vendor/pdfjs/), Apache-2.0, v6.5.438) and uploads that PNG, so the API and every
-pipeline still see PNG/JPEG only. Later pages of a multi-page PDF are ignored; the page says so.
+**The web page now uses the universal pipeline only** (stack `bill-ocr-universal`, see
+[experiments/phase0/README.md](experiments/phase0/README.md)): the PDF is uploaded as-is and the Lambda reads
+every page. The steps above are the same, with `application/pdf` and `uploads/<job_id>.pdf`.
 
 **Why asynchronous?** OCR takes 2–5 minutes on Lambda, and an API Gateway request can last at
 most 30 seconds. So the work is started by the upload, and the result is fetched later.
@@ -125,7 +125,7 @@ scripts/
   smoke_test.py        end-to-end test of a deployed API with the sample bill
   eval_qwen.py         runs Qwen on the saved OCR result and scores it against Sample_Output.xlsx
   invoke_local.py      calls an OCR container running locally under the Lambda emulator
-  mock_api.py          local stand-in for both backends, to use web/ without AWS
+  mock_api.py          local stand-in for the universal pipeline, to use web/ without AWS
   aws_env.py           AWS session from env vars, with an account safety check
 samples/               the sample bill, the expected output, saved OCR results (test fixtures)
 tests/                 pytest: fast tests by default, `-m slow` runs real OCR
@@ -181,9 +181,8 @@ The OCR models (~135 MB) download into `~/.paddlex`. To put them somewhere else,
 python run_ocr.py         # samples/electricity_bill_sample.png -> output/ocr_result.csv (~4 min on CPU)
 python extract_bill.py    # -> output/bill_output.xlsx (Sheet1 = 69 fields, Checks = validation)
 
-python scripts/mock_api.py           # web UI with canned results for both pipelines
-python scripts/mock_api.py --single  # only pipeline 1
-python scripts/mock_api.py --real    # real OCR (+ real Qwen if your AWS credentials allow Bedrock)
+python scripts/mock_api.py           # web UI with a canned universal-pipeline result
+python scripts/mock_api.py --real    # real OCR + real Qwen3 32B (needs AWS credentials for Bedrock)
 # then open http://localhost:8765
 ```
 
