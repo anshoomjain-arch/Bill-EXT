@@ -9,9 +9,7 @@
     { key: "rules", label: "Rules (pipeline 1)", short: "Rules", api: strip(window.BILL_API_URL), on: true },
     { key: "qwen", label: "Qwen (pipeline 2)", short: "Qwen", api: strip(window.BILL_QWEN_API_URL),
       on: Boolean(window.BILL_QWEN_API_URL), llm: "llm" },
-    { key: "local", label: "Surya 2× + rules (pipeline 3)", short: "Rules 2×", api: strip(window.BILL_LOCAL_API_URL),
-      on: Boolean(window.BILL_LOCAL_API_URL), llm: "llm3" },
-    { key: "surya", label: "Surya 2× + rules + Qwen 4B (pipeline 4)", short: "Hybrid", api: strip(window.BILL_SURYA_API_URL),
+    { key: "surya", label: "Surya 2× + rules + Qwen 4B + validators (pipeline 4)", short: "Hybrid", api: strip(window.BILL_SURYA_API_URL),
       on: Boolean(window.BILL_SURYA_API_URL), llm: "llm4" },
   ].filter((p) => p.on);
   const DUAL = PIPES.length > 1;              // compare mode (two or three pipelines)
