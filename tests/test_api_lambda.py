@@ -122,3 +122,11 @@ def test_upload_url_is_regional(monkeypatch):
     monkeypatch.setattr(api, "_s3", None)
     url = api.s3().generate_presigned_post("bills-bucket", "uploads/x.png")["url"]
     assert url == "https://bills-bucket.s3.ap-southeast-2.amazonaws.com/"
+
+
+def test_pdf_stack_accepts_only_pdf(fake, monkeypatch):
+    monkeypatch.setattr(api, "TYPES", {"application/pdf": "pdf"})
+    code, body = call("POST /jobs", {"content_type": "application/pdf"})
+    assert code == 201 and body["upload"]["fields"]["key"].endswith(".pdf")
+    code, body = call("POST /jobs", {"content_type": "image/png"})
+    assert code == 400 and body["error"] == "Only PDF files are accepted"

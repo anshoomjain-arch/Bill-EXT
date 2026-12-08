@@ -35,3 +35,15 @@ so expect lower scores on unseen suppliers; test on new bills before claiming ac
     python experiments/phase0/phase0.py ocr paddle200
     PHASE0_PROMPT=v2 python experiments/phase0/phase0.py extract --runs 3 paddle200-lines
     PHASE0_PROMPT=v2 PHASE0_KNOWN_CUSTOMERS="<name>|<vat>" python experiments/phase0/phase0.py score
+
+## Next: universal pipeline on AWS (stack `bill-ocr-universal`)
+
+The scored code now lives in `universal/extract.py` (this script imports it). Lambda handler:
+`container/universal/app.py`. It reads every page of a PDF at up to 200 dpi, makes one Qwen3 32B call,
+applies the company config (`KnownCustomers` stack parameter, set in git-ignored `samconfig.toml`) and
+runs the checks. If the 900 s limit is near, it stops before the next page and writes an error with the
+per-page OCR time, so a too-slow page shows up as an error, not as a job that never finishes.
+
+    aws ecr create-repository --repository-name billocrdemo-universal   # + keep-2 lifecycle, see README
+    python scripts/copy_models.py
+    sam build --config-env universal && sam deploy --config-env universal

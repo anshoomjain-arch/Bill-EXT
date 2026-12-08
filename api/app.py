@@ -1,7 +1,7 @@
 """
 API Lambda (zip, behind API Gateway HTTP API).
 
-POST /jobs              {"content_type": "image/png" | "image/jpeg"}
+POST /jobs              {"content_type": "image/png" | "image/jpeg" | "application/pdf" (ACCEPT_TYPES)}
     -> 201 {"job_id": ..., "upload": {"url": ..., "fields": {...}}}
        The browser uploads the bill straight to S3 with that presigned POST form
        (max 10 MB, enforced by S3). The upload triggers the OCR Lambda.
@@ -22,7 +22,9 @@ from botocore.exceptions import ClientError
 BUCKET = os.environ.get("BUCKET", "")
 MAX_BYTES = 10 * 1024 * 1024
 UPLOAD_TTL = 600   # seconds the upload form stays valid
-TYPES = {"image/png": "png", "image/jpeg": "jpg"}
+ALL_TYPES = {"image/png": "png", "image/jpeg": "jpg", "application/pdf": "pdf"}
+# per stack: pipelines 1/2 read images, the universal pipeline reads PDFs only
+TYPES = {t: ALL_TYPES[t] for t in os.environ.get("ACCEPT_TYPES", "image/png,image/jpeg").split(",")}
 JOB_ID = re.compile(r"[0-9a-f]{32}")
 # Cost / shared-account guard: the account's Lambda concurrency (10) can't be reserved per function,
 # so new jobs are refused while this many bills are still being read (OCR runs up to 15 min).
@@ -72,7 +74,8 @@ def create_job(event):
         return response(400, {"error": "Body must be JSON"})
     content_type = body.get("content_type")
     if content_type not in TYPES:
-        return response(400, {"error": "Only PNG or JPEG images are accepted"})
+        names = {"image/png": "PNG", "image/jpeg": "JPEG", "application/pdf": "PDF"}
+        return response(400, {"error": "Only " + " or ".join(names[t] for t in TYPES) + " files are accepted"})
     if active_jobs() >= MAX_ACTIVE_JOBS:
         return response(429, {"error": f"{MAX_ACTIVE_JOBS} bills are already being read. "
                                        "Please try again in a few minutes."})

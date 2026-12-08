@@ -25,60 +25,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from universal.extract import (CATEGORIES, MODEL_ID, RULES, RULES_V2, SCHEMA, SYSTEM, apply_company_config,  # noqa: E402
+                               call_qwen, checks, num, ocr_paddle, pages, parse_known, png_bytes, text_key)
+KNOWN_CUSTOMERS = parse_known(os.environ.get("PHASE0_KNOWN_CUSTOMERS"))
 BILLS = Path(os.environ.get("PHASE0_BILLS", ROOT.parent.parent.parent / "samples" / "New bills"))
 if not BILLS.exists():                      # running from the main checkout instead of a worktree
     BILLS = ROOT / "samples" / "New bills"
 OUT = Path(__file__).resolve().parent / "out"
 OPTIONS = ["paddle", "paddle200", "paddle596", "paddle-lines"]
 OCR_OF = {"paddle-lines": "paddle", "paddle200-lines": "paddle200"}            # extraction option -> OCR cache it reuses
-MODEL_ID = "qwen.qwen3-32b-v1:0"
 REGION = os.environ.get("AWS_REGION", "ap-southeast-2")
-CATEGORIES = ["electricity", "water", "rent", "interest", "admin_fee", "deposit", "transfer", "correction",
-              "payment", "vat", "other"]
 
-
-# ---------------------------------------------------------------- ingest: PDF -> page images
-def pages(pdf, max_dpi=None, width=None):
-    """Every page rendered at the resolution of its largest embedded scan (no blur from resampling)."""
-    import pypdfium2 as pdfium
-    import pypdfium2.raw as raw
-    out = []
-    for p in pdfium.PdfDocument(str(pdf)):
-        w_pt = p.get_size()[0]
-        scale = 300 / 72                                     # default if the page has no scan in it
-        imgs = list(p.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]))
-        if imgs:
-            big = max(imgs, key=lambda o: o.get_px_size()[0] * o.get_px_size()[1])
-            l, _, r, _ = big.get_bounds()
-            scale = big.get_px_size()[0] / (r - l)           # scan pixels per PDF point
-        if max_dpi:
-            scale = min(scale, max_dpi / 72)
-        scale = min(scale, 3000 / w_pt)
-        if width:
-            scale = width / w_pt                      # cap ~3000 px wide (Textract/Paddle limits, memory)
-        out.append(p.render(scale=scale).to_pil().convert("RGB"))
-    return out
-
-
-def png_bytes(img):
-    import io
-    b = io.BytesIO()
-    img.save(b, "PNG", optimize=True)
-    return b.getvalue()
 
 
 # ---------------------------------------------------------------- OCR options (cached per bill)
-def ocr_paddle(img):
-    import numpy as np
-    from billocr.ocr import get_engine
-    rows = []
-    for res in get_engine().predict(np.array(img)[:, :, ::-1]):     # BGR, like cv2
-        for text, score, box in zip(res["rec_texts"], res["rec_scores"], res["rec_boxes"]):
-            x1, y1, x2, y2 = (int(v) for v in box)
-            rows.append({"text": text, "score": round(float(score), 3), "x1": x1, "y1": y1, "x2": x2, "y2": y2})
-    return {"rows": rows, "width": img.width}
-
-
 def _textract():
     import boto3
     return boto3.client("textract", region_name=REGION)
@@ -138,63 +98,6 @@ def cmd_ocr(opts):
 
 
 # ---------------------------------------------------------------- prompt + Qwen3 32B
-SCHEMA = {
-    "header": {
-        "supplier_name": "company that issued the bill (legal entity or trading name as printed)",
-        "supplier_vat_no": "supplier VAT registration number, digits only",
-        "customer_name": "billed company (Sold To / Tenant / Consumer)",
-        "customer_vat_no": "customer VAT number, digits only",
-        "site_ref": "tower site number: digits after 'BS' (e.g. 'BS 8872' -> '8872'); null if no BS number is printed",
-        "document_number": "tax invoice number exactly as printed, without spaces",
-        "account_number": "customer account number at the supplier (NOT a bank account); null if none",
-        "document_date": "invoice/statement/account date, YYYY-MM-DD",
-        "billing_month": "month the bill is for, YYYY-MM",
-        "due_date": "ONLY a printed due date / 'pay on or before' date, YYYY-MM-DD; 'payments up to' or 'received up to' are NOT due dates; null if none",
-        "opening_balance": "balance brought forward / opening balance before this period's payments, number",
-        "arrears": "arrears / overdue amount as printed in the summary, number; null if not printed",
-        "current_charges": "this period's charges including VAT, number",
-        "amount_excl_vat": "printed total excluding VAT, number; null if no such total is printed",
-        "vat_total": "total VAT, number",
-        "total_due": "final amount due / closing balance, number",
-        "kwh_consumed": "electricity consumption in kWh/units for the period, number; null if none",
-        "bank_name": "supplier's bank for payment",
-        "bank_account_no": "supplier's bank account number, digits only",
-        "payment_reference": "reference to quote when paying; null if none",
-    },
-    "line_items": [{
-        "date": "YYYY-MM-DD or null", "description": "row text",
-        "category": "one of: " + ", ".join(CATEGORIES),
-        "quantity": "units/kWh on the row or null", "amount_excl_vat": "number or null",
-        "vat": "number or null", "amount_incl_vat": "number or null (the row's final amount)"}],
-    "extra": [{"label": "any other labelled value on the bill", "value": "...", "page": 1}],
-}
-
-SYSTEM = ("You extract structured data from the OCR text of a supplier tax invoice / statement (South Africa, "
-          "amounts in ZAR). Use only values that appear in the text: never compute or guess. "
-          "Answer with a single JSON object and nothing else.")
-
-RULES = """Rules:
-1. Follow the schema exactly. Use null when a value is not printed.
-2. Numbers: plain JSON numbers, no thousands separators; a trailing minus ("500.00-") or brackets mean negative.
-3. Line items: one per charge/payment/credit row of the transaction table. Do NOT include balance brought
-   forward, subtotal, total, or ageing rows. Payments and credits are negative.
-4. A VAT row inside the transaction table is a line item with category "vat".
-5. The text may span several pages; summary values (totals, due date) can be on any page.
-6. Put every other labelled value (meter readings, ageing buckets, approvals, etc.) in "extra"."""
-
-# v2: general rules from the v1 error review (no bill- or customer-specific hints)
-RULES_V2 = RULES + """
-7. Supplier vs customer: the SUPPLIER issued the bill and is the one to be paid: the letterhead / logo company,
-   the entity whose VAT and registration numbers are printed as the issuer, the principal in "on behalf of X",
-   and the account holder of the banking details. The CUSTOMER is the addressee: "Tenant", "Sold To",
-   "Consumer", "Bill To", or the postal address block the bill is sent to. A "t/a ..." (trading as) after a
-   name belongs to that same party.
-8. "Signed by" / DocuSign stamps and their dates are approvals, never the document date or due date: put
-   them in "extra".
-9. billing_month comes from "Statement for", "For the month", or the document date, not from the
-   consumption period of one line item.
-10. arrears: the summary value labelled Arrears, Arrears/Prepaid, Overdue, or Previous balance outstanding.
-11. Never calculate a value. If a total is not printed as such, use null."""
 PROMPT = os.environ.get("PHASE0_PROMPT", "v1")
 EXTRACT_DIR = "extract" if PROMPT == "v1" else f"extract_{PROMPT}"
 
@@ -213,22 +116,6 @@ def bill_text(opt, data):
             parts.append(f"--- Textract line items (page {i}) ---\n" + "\n".join(
                 " | ".join(f"{f['type']}={f['value']}" for f in it) for it in pg["items"]))
     return "\n\n".join(parts)
-
-
-def call_qwen(prompt, client):
-    from pipeline2.qwen_extract import parse_json
-    t = time.time()
-    r = client.converse(modelId=MODEL_ID, system=[{"text": SYSTEM}],
-                        messages=[{"role": "user", "content": [{"text": prompt}]}],
-                        inferenceConfig={"maxTokens": 8000, "temperature": 0})
-    text = "".join(c.get("text", "") for c in r["output"]["message"]["content"])
-    u = r.get("usage", {})
-    usage = {"in": u.get("inputTokens"), "out": u.get("outputTokens"), "seconds": round(time.time() - t, 1),
-             "stop": r.get("stopReason")}
-    try:
-        return parse_json(text), usage
-    except Exception as e:                                   # keep the failure visible in the scores
-        return {"_error": f"{type(e).__name__}: {e}", "_raw": text[:2000]}, usage
 
 
 def cmd_extract(opts, runs):
@@ -257,26 +144,6 @@ def cmd_extract(opts, runs):
 
 
 # ---------------------------------------------------------------- normalise, validate, score
-def num(v):
-    if v is None or v == "":
-        return None
-    if isinstance(v, (int, float)):
-        return float(v)
-    s = str(v).strip().replace(" ", " ")
-    neg = s.endswith("-") or (s.startswith("(") and s.endswith(")")) or s.startswith("-")
-    s = re.sub(r"[^\d.]", "", s.replace(" ", ""))
-    if not s or s.count(".") > 1:
-        return None
-    return -float(s) if neg else float(s)
-
-
-def text_key(v):
-    if v is None:
-        return None
-    s = re.sub(r"\(pty\)|pty|ltd|limited|t/a.*", "", str(v).lower())
-    return re.sub(r"[^a-z0-9]", "", s) or None
-
-
 NUMERIC = {"opening_balance", "arrears", "current_charges", "amount_excl_vat", "vat_total", "total_due", "kwh_consumed"}
 ID_FIELDS = {"supplier_vat_no", "customer_vat_no", "site_ref", "document_number", "account_number",
              "bank_account_no", "payment_reference"}
@@ -315,42 +182,6 @@ def score_lines(pred, gt):
     return matched, cat_ok, len(left)
 
 
-def checks(ans):
-    """Arithmetic checks on an answer alone (no ground truth): what the demo would show as badges."""
-    h, lines = ans.get("header", {}), ans.get("line_items", [])
-    res = {}
-    total, opening = num(h.get("total_due")), num(h.get("opening_balance")) or 0.0
-    incl = [num(li.get("amount_incl_vat")) if num(li.get("amount_incl_vat")) is not None
-            else (num(li.get("amount_excl_vat")) or 0) + (num(li.get("vat")) or 0) for li in lines]
-    if total is not None and lines:
-        res["opening + lines = total due"] = abs(opening + sum(incl) - total) < 0.05
-    arr, cur = num(h.get("arrears")), num(h.get("current_charges"))
-    if total is not None and arr is not None and cur is not None:
-        res["arrears + current = total due"] = abs(arr + cur - total) < 0.05
-    row = [abs(num(li["amount_excl_vat"]) + num(li["vat"]) - num(li["amount_incl_vat"])) < 0.05 for li in lines
-           if all(num(li.get(k)) is not None for k in ("amount_excl_vat", "vat", "amount_incl_vat"))]
-    if row:
-        res["each row: excl + VAT = incl"] = all(row)
-    return res
-
-
-# Company config: the entities whose supplier bills this system processes (the customer on every bill).
-# Format "Name|VAT;Name|VAT". Empty = off. Not bill-specific: it names who "we" are, as any AP system does.
-KNOWN_CUSTOMERS = [tuple(x.split("|")) for x in os.environ.get("PHASE0_KNOWN_CUSTOMERS", "").split(";") if x]
-
-
-def apply_company_config(ans):
-    """If the model put one of our own entities in the supplier slot, swap supplier and customer."""
-    h = ans.get("header", {})
-    for name, vat in KNOWN_CUSTOMERS:
-        if (text_key(h.get("supplier_name")) or "").startswith(text_key(name)) and \
-                not (text_key(h.get("customer_name")) or "").startswith(text_key(name)):
-            h["supplier_name"], h["customer_name"] = h.get("customer_name"), h.get("supplier_name")
-        if re.sub(r"\D", "", str(h.get("supplier_vat_no") or "")) == vat:
-            h["supplier_vat_no"], h["customer_vat_no"] = h.get("customer_vat_no"), h.get("supplier_vat_no")
-    return ans
-
-
 def gt_as_answer(g):
     """Ground truth shaped like a model answer, for the self-check."""
     h = {k: (v[0] if isinstance(v, list) else v) for k, v in g["header"].items()}
@@ -386,7 +217,7 @@ def cmd_score():
         opt, bill_stem, run = f.stem.split("__")
         bill = bill_stem + ".pdf"
         d = json.loads(f.read_text(encoding="utf-8"))
-        a, g = apply_company_config(d["answer"]), gt[bill]
+        a, g = apply_company_config(d["answer"], KNOWN_CUSTOMERS), gt[bill]
         if "_error" in a:
             rows.setdefault(opt, []).append({"bill": bill, "run": run, "error": a["_error"], "usage": d["usage"]})
             continue
