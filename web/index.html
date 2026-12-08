@@ -11,7 +11,7 @@
 <main>
   <header>
     <h1>Bill Extractor</h1>
-    <p class="lede">Upload a KESCO / UPPCL electricity bill image. PaddleOCR reads it and the fields are
+    <p class="lede">Upload a KESCO / UPPCL electricity bill image or PDF. PaddleOCR reads it and the fields are
       extracted into a table.</p>
   </header>
 
@@ -19,8 +19,8 @@
     <h2 id="upload-h">1. Upload bill</h2>
     <form id="upload-form">
       <label class="drop" for="file">
-        <input id="file" name="file" type="file" accept="image/png,image/jpeg" required>
-        <span id="file-label">Choose a PNG or JPEG image (max 10 MB)</span>
+        <input id="file" name="file" type="file" accept="image/png,image/jpeg,application/pdf,.pdf" required>
+        <span id="file-label">Choose a PNG, JPEG or PDF (page 1 is read; max 10 MB)</span>
       </label>
       <img id="preview" alt="Preview of the selected bill" hidden>
       <button id="submit" type="submit" disabled>Extract fields</button>
@@ -48,15 +48,6 @@
       <div><dt>Total tokens</dt><dd id="llm-total"></dd></div>
       <div><dt>LLM time</dt><dd id="llm-time"></dd></div>
       <div><dt>OCR time</dt><dd id="llm-ocr"></dd></div>
-    </dl>
-    <dl id="llm3" class="llm" hidden>
-      <div><dt>Model (self-hosted)</dt><dd id="llm3-model"></dd></div>
-      <div><dt>Model calls</dt><dd id="llm3-calls"></dd></div>
-      <div><dt>Input tokens</dt><dd id="llm3-in"></dd></div>
-      <div><dt>Output tokens</dt><dd id="llm3-out"></dd></div>
-      <div><dt>Total tokens</dt><dd id="llm3-total"></dd></div>
-      <div><dt>LLM time</dt><dd id="llm3-time"></dd></div>
-      <div><dt>OCR time</dt><dd id="llm3-ocr"></dd></div>
     </dl>
     <dl id="llm4" class="llm" hidden>
       <div><dt>Model (Surya + Qwen)</dt><dd id="llm4-model"></dd></div>

@@ -62,6 +62,10 @@ flowchart LR
    `{"status": "error", "error": "..."}`.
 5. The page polls **`GET /jobs/<job_id>`** every 5 s until the status is not `processing`.
 
+**PDFs** are handled in the browser only: the page renders page 1 to a ~200 DPI PNG with pdf.js
+([web/vendor/pdfjs/](web/vendor/pdfjs/), Apache-2.0, v6.5.438) and uploads that PNG, so the API and every
+pipeline still see PNG/JPEG only. Later pages of a multi-page PDF are ignored; the page says so.
+
 **Why asynchronous?** OCR takes 2–5 minutes on Lambda, and an API Gateway request can last at
 most 30 seconds. So the work is started by the upload, and the result is fetched later.
 

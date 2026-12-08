@@ -16,12 +16,15 @@
   const POLL_MS = window.BILL_POLL_MS || 5000;
   const GIVE_UP_MS = 20 * 60 * 1000;          // OCR Lambda timeout is 15 min
   const MAX_BYTES = 10 * 1024 * 1024;
+  const PDF_DPI = 200;                        // PDF page -> PNG resolution; pipeline 1 scales to 596 px anyway
+  const PDF_MAX_PX = 4000;                    // cap for oversized pages (posters, A0 scans)
   const TEXT_FIELDS = new Set(["Account Number", "Meter Number", "Mobile Number"]);
 
   const $ = (id) => document.getElementById(id);
   const form = $("upload-form"), fileInput = $("file"), submit = $("submit");
   const preview = $("preview"), results = $("results");
   let state = {};                             // pipeline key -> {status, result | error, seconds}
+  let toSend = null;                          // what gets uploaded: the chosen image, or page 1 of a PDF as PNG
 
   function setStatus(el, text, { busy = false, error = false } = {}) {
     el.className = error ? "error" : "";
@@ -35,23 +38,65 @@
     el.appendChild(document.createTextNode(text));
   }
 
-  fileInput.addEventListener("change", () => {
+  // Every pipeline reads images only, so a PDF is turned into a PNG of its first page here, before upload.
+  async function pdfToPng(f) {
+    const pdfjs = await import("./vendor/pdfjs/pdf.min.js");
+    pdfjs.GlobalWorkerOptions.workerSrc = "vendor/pdfjs/pdf.worker.min.js";
+    const task = pdfjs.getDocument({ data: new Uint8Array(await f.arrayBuffer()) });
+    try {
+      const doc = await task.promise;
+      const page = await doc.getPage(1);
+      const base = page.getViewport({ scale: 1 });            // 1 unit = 1/72 inch
+      const vp = page.getViewport({ scale: Math.min(PDF_DPI / 72, PDF_MAX_PX / Math.max(base.width, base.height)) });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(vp.width);
+      canvas.height = Math.ceil(vp.height);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";                                 // transparent PDFs would export black-on-transparent
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const blob = await new Promise((ok, fail) =>
+        canvas.toBlob((b) => (b ? ok(b) : fail(new Error("could not export the page"))), "image/png"));
+      const name = f.name.replace(/\.pdf$/i, "") + "-page1.png";
+      return { file: new File([blob], name, { type: "image/png" }), pages: doc.numPages };
+    } finally {
+      task.destroy();                                         // frees the worker; v6 documents have no destroy()
+    }
+  }
+
+  fileInput.addEventListener("change", async () => {
     const f = fileInput.files[0];
     submit.disabled = true;
     preview.hidden = true;
+    toSend = null;
     if (!f) return;
     $("file-label").textContent = f.name;
-    if (!["image/png", "image/jpeg"].includes(f.type)) return setStatus($("status"), "Please choose a PNG or JPEG image.", { error: true });
-    if (f.size > MAX_BYTES) return setStatus($("status"), "The image is larger than 10 MB.", { error: true });
-    preview.src = URL.createObjectURL(f);
+    let img = f, note = "";
+    if (f.type === "application/pdf" || /\.pdf$/i.test(f.name)) {
+      setStatus($("status"), "Converting page 1 of the PDF to an image…", { busy: true });
+      try {
+        const out = await pdfToPng(f);
+        img = out.file;
+        note = out.pages > 1 ? `Using page 1 of ${out.pages} of the PDF.` : "PDF converted to an image.";
+      } catch (err) {
+        if (fileInput.files[0] === f) setStatus($("status"), `Could not read the PDF: ${err.message || err}`, { error: true });
+        return;
+      }
+      if (fileInput.files[0] !== f) return;                   // another file was chosen meanwhile
+    } else if (!["image/png", "image/jpeg"].includes(f.type)) {
+      return setStatus($("status"), "Please choose a PNG, JPEG or PDF file.", { error: true });
+    }
+    if (img.size > MAX_BYTES) return setStatus($("status"), "The image is larger than 10 MB.", { error: true });
+    toSend = img;
+    preview.src = URL.createObjectURL(img);
     preview.hidden = false;
     submit.disabled = false;
-    setStatus($("status"), "");
+    setStatus($("status"), note);
   });
 
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const f = fileInput.files[0];
+    const f = toSend;
     if (!f) return;
     submit.disabled = true;
     fileInput.disabled = true;
@@ -59,11 +104,11 @@
     state = {};
     setStatus($("status"), "");
     $("pipelines").hidden = !DUAL;
-    ["rules", "qwen", "local", "surya"].forEach((k) => { $(`pipe-${k}`).hidden = !PIPES.some((p) => p.key === k); });
+    ["rules", "qwen", "surya"].forEach((k) => { $(`pipe-${k}`).hidden = !PIPES.some((p) => p.key === k); });
     await Promise.all(PIPES.map((p) => run(p.api, f, DUAL ? $(`status-${p.key}`) : $("status"))
       .then((r) => { state[p.key] = r; render(); })));
     fileInput.disabled = false;
-    submit.disabled = !fileInput.files[0];
+    submit.disabled = !toSend;
   });
 
   // one pipeline: never throws, returns {status: "done"|"error", ...}

@@ -102,10 +102,44 @@ def test_corrupt_image_shows_error(page):
     assert page.locator("#results").is_hidden()
 
 
-def test_pdf_rejected_before_upload(page):
+def test_pdf_page_1_is_converted_and_extracted(page, expected, tmp_path):
+    from PIL import Image
+    pdf = tmp_path / "bill.pdf"
+    with Image.open(IMAGE) as im:
+        im.convert("RGB").save(pdf, resolution=150)  # one-page PDF of the sample bill
+    page.set_input_files("#file", str(pdf))
+    page.wait_for_selector("#submit:not([disabled])", timeout=30000)
+    assert page.inner_text("#status") == "PDF converted to an image."
+    assert page.locator("#preview").is_visible()
+    page.click("#submit")
+    page.wait_for_selector("#results:not([hidden])", timeout=15000)
+    got = table(page)                                   # the mock rejects anything that is not a real image
+    assert len(got) == len(expected["fields"]) == 69
+    assert got["2. Consumer & Connection", "Account Number"] == ["1257530000"]
+
+
+def test_multi_page_pdf_uses_page_1(page, tmp_path):
+    from PIL import Image
+    pdf = tmp_path / "two.pdf"
+    with Image.open(IMAGE) as im:
+        rgb = im.convert("RGB")
+        rgb.save(pdf, save_all=True, append_images=[Image.new("RGB", rgb.size, "white")])
+    page.set_input_files("#file", str(pdf))
+    page.wait_for_selector("#submit:not([disabled])", timeout=30000)
+    assert page.inner_text("#status") == "Using page 1 of 2 of the PDF."
+
+
+def test_broken_pdf_shows_error_before_upload(page):
     page.set_input_files("#file", files={"name": "bill.pdf", "mimeType": "application/pdf", "buffer": b"%PDF"})
+    page.wait_for_selector("#status.error", timeout=15000)
+    assert "Could not read the PDF" in page.inner_text("#status")
     assert page.locator("#submit").is_disabled()
-    assert "PNG or JPEG" in page.inner_text("#status")
+
+
+def test_other_file_types_rejected(page):
+    page.set_input_files("#file", files={"name": "bill.txt", "mimeType": "text/plain", "buffer": b"hi"})
+    assert page.locator("#submit").is_disabled()
+    assert "PNG, JPEG or PDF" in page.inner_text("#status")
 
 
 def test_csv_download(page):
@@ -180,72 +214,27 @@ def test_qwen_failure_does_not_block_rules_result(dual):
     assert dual.inner_text("#summary") == "Rules: 63 values filled"
 
 
-# ---------------------------------------------------------------- three pipelines
-@pytest.fixture
-def triple(browser, server):
-    """Rules + Qwen on Bedrock + self-hosted LLM."""
-    mock_api.LOCAL = True
-    ctx, pg, errors = open_page(browser, server, single=False)
-    yield pg
-    ctx.close()
-    mock_api.LOCAL = False
-    assert not errors, errors
-
-
-def test_triple_compares_three_pipelines(triple):
-    upload(triple)
-    triple.wait_for_function("['status-rules','status-qwen','status-local'].every(id => {"
-                             " const e = document.getElementById(id);"
-                             " return e.textContent && !e.querySelector('.spinner'); })", timeout=20000)
-    assert triple.inner_text("#status-local").startswith("Done")
-    assert triple.locator("#fields thead th").all_inner_texts() == [
-        "Section", "Field Name", "Rules (pipeline 1)", "Qwen (pipeline 2)", "Self-hosted (pipeline 3)", "Match"]
-    got = table(triple)
-    assert got["3. Billing & Payment", "Total Payable Amount"] == ["16,599", "16,599", "16,599", "✓"]
-    assert got["2. Consumer & Connection", "Mobile Number"][2:] == ["—", "✗"]
-    assert triple.locator("tr.differ-row").count() == 3
-    assert triple.inner_text("#summary") == ("Rules: 63 values filled · Qwen: 62 values filled · "
-                                             "Self-hosted: 61 values filled · same value on 66/69 fields")
-    assert triple.inner_text("#llm-model") == "qwen.qwen3-32b-v1:0"
-    assert triple.inner_text("#llm3-model") == "qwen3-vl"
-    assert triple.inner_text("#llm3-calls") == "1"
-    assert triple.inner_text("#llm3-in") == "5,100"
-    with triple.expect_download() as d:
-        triple.click("#download")
-    head = open(d.value.path(), encoding="utf-8-sig").readline().strip()
-    assert head == '"Section","Field Name","Rules (pipeline 1)","Qwen (pipeline 2)","Self-hosted (pipeline 3)"'
-
-
-def test_pipeline_3_hidden_when_not_configured(dual):
-    assert dual.locator("#pipe-local").is_hidden()
-    upload(dual)
-    wait_both_done(dual)
-    assert dual.locator("#pipe-local").is_hidden() and dual.locator("#llm3").is_hidden()
-
-
-# ---------------------------------------------------------------- four pipelines (pipeline 4 = Surya + Qwen)
+# ---------------------------------------------------------------- three pipelines (pipeline 4 = Surya + Qwen 4B)
 @pytest.fixture
 def quad(browser, server):
-    """Rules + Qwen on Bedrock + self-hosted LLM + Surya + self-hosted LLM."""
-    mock_api.LOCAL = True
+    """Rules + Qwen on Bedrock + Surya hybrid (pipeline 3 was removed from the UI)."""
     mock_api.SURYA = True
     ctx, pg, errors = open_page(browser, server, single=False)
     yield pg
     ctx.close()
-    mock_api.LOCAL = False
     mock_api.SURYA = False
     assert not errors, errors
 
 
-def test_quad_compares_four_pipelines(quad):
+def test_surya_compares_three_pipelines(quad):
     upload(quad)
-    quad.wait_for_function("['status-rules','status-qwen','status-local','status-surya'].every(id => {"
+    quad.wait_for_function("['status-rules','status-qwen','status-surya'].every(id => {"
                            " const e = document.getElementById(id);"
                            " return e.textContent && !e.querySelector('.spinner'); })", timeout=20000)
     assert quad.inner_text("#status-surya").startswith("Done")
     assert quad.locator("#fields thead th").all_inner_texts() == [
         "Section", "Field Name", "Rules (pipeline 1)", "Qwen (pipeline 2)",
-        "Self-hosted (pipeline 3)", "Surya + Qwen (pipeline 4)", "Match"]
+        "Surya 2× + rules + Qwen 4B + validators (pipeline 4)", "Match"]
     assert quad.inner_text("#llm4-model") == "qwen3:4b-instruct-2507-q4_K_M"
     assert quad.inner_text("#llm4-in") == "6,491"
     assert quad.inner_text("#llm4-ocr") == "90.0 s"

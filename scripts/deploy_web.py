@@ -47,14 +47,14 @@ except amp.exceptions.NotFoundException:
 
 buf = io.BytesIO()
 with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-    for f in sorted(WEB.iterdir()):
+    for f in sorted(WEB.rglob("*")):           # rglob: web/vendor/ (pdf.js) too
         if f.name == "config.js":
             z.writestr("config.js", f'window.BILL_API_URL = "{api_url}";\n'
                                     f'window.BILL_QWEN_API_URL = "{qwen_url}";\n'
                                     f'window.BILL_LOCAL_API_URL = "{local_url}";\n'
                                     f'window.BILL_SURYA_API_URL = "{surya_url}";\n')
         elif f.is_file():
-            z.write(f, f.name)
+            z.write(f, f.relative_to(WEB).as_posix())
 
 dep = amp.create_deployment(appId=app_id, branchName=BRANCH)
 requests.put(dep["zipUploadUrl"], data=buf.getvalue(), timeout=120).raise_for_status()
