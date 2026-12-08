@@ -47,3 +47,21 @@ per-page OCR time, so a too-slow page shows up as an error, not as a job that ne
     aws ecr create-repository --repository-name billocrdemo-universal   # + keep-2 lifecycle, see README
     python scripts/copy_models.py
     sam build --config-env universal && sam deploy --config-env universal
+
+### Lambda result (2026-12-09, stack bill-ocr-universal, 3008 MB)
+
+Full-size 200 dpi detection ran out of memory; detection now runs on a copy capped at 1280 px
+(text still read at 200 dpi). After two general fixes from the first Lambda run (company config fills
+our name as customer when the bill text names us; opening balance = the amount column of the b/f row):
+
+| Bill | Pages | Header | Line items | Total s | OCR s per page | Qwen s |
+|---|---:|---:|---:|---:|---|---:|
+| A | 1 | 20/20 | 6/6 | 123 | 117 | 4.3 |
+| B | 1 | 20/20 | 2/2 | 81 | 76 | 3.4 |
+| C | 2 | 20/20 | 10/10 | 121 | 85 + 30 | 5.8 |
+| D | 1 | 20/20 | 1/1 | 51 | 49 | 2.0 |
+
+One run per bill. Same caveat as above: the rules were tuned on these 4 bills.
+
+    python experiments/phase0/lambda_test.py <ApiUrl>
+    PHASE0_PROMPT=lambda PHASE0_KNOWN_CUSTOMERS="<name>|<vat>" python experiments/phase0/phase0.py score
