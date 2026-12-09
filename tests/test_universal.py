@@ -63,7 +63,7 @@ class Ctx:
 def stubbed(monkeypatch):
     bed = FakeBedrock("<think></think>```json\n" + json.dumps(ANSWER) + "\n```")
     monkeypatch.setattr(uapp, "pages", lambda data, max_dpi: [FakeImg(), FakeImg()])
-    monkeypatch.setattr(uapp, "ocr_paddle", lambda img, det_max_side: {
+    monkeypatch.setattr(uapp, "ocr_onnx", lambda img, det_max_side: {
         "rows": [{"text": "TOTAL DUE 1 230.00", "score": 0.99, "x1": 100, "y1": 50, "x2": 400, "y2": 70}],
         "width": 1700})
     monkeypatch.setattr(uapp, "_bedrock", bed)

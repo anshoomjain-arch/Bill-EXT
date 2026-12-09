@@ -58,6 +58,29 @@ def ocr_paddle(img, det_max_side=None):
     return {"rows": rows, "width": img.width}
 
 
+_onnx = {}
+
+
+def ocr_onnx(img, det_max_side=1280):
+    """Same PP-OCRv6 medium models as ocr_paddle, run by ONNX Runtime through RapidOCR (~10x faster on CPU).
+    Same output format as ocr_paddle."""
+    import numpy as np
+    if det_max_side not in _onnx:
+        from rapidocr import LangDet, LangRec, ModelType, OCRVersion, RapidOCR
+        _onnx[det_max_side] = RapidOCR(params={
+            "Global.use_cls": False, "Global.max_side_len": 4000, "Global.log_level": "warning",
+            "Det.ocr_version": OCRVersion.PPOCRV6, "Det.model_type": ModelType.MEDIUM, "Det.lang_type": LangDet.EN,
+            "Det.limit_type": "max", "Det.limit_side_len": det_max_side,
+            "Rec.ocr_version": OCRVersion.PPOCRV6, "Rec.model_type": ModelType.MEDIUM, "Rec.lang_type": LangRec.EN})
+    res = _onnx[det_max_side](np.array(img)[:, :, ::-1].copy())          # BGR, like cv2
+    rows = []
+    for box, text, score in zip(res.boxes if res.boxes is not None else [], res.txts or [], res.scores or []):
+        xs, ys = [int(pt[0]) for pt in box], [int(pt[1]) for pt in box]
+        rows.append({"text": text, "score": round(float(score), 3), "x1": min(xs), "y1": min(ys),
+                     "x2": max(xs), "y2": max(ys)})
+    return {"rows": rows, "width": img.width}
+
+
 def bill_text(ocr_pages):
     """OCR pages -> one text: each page as lines with x/y positions (the best Phase 0 format)."""
     from pipeline2.qwen_extract import ocr_lines

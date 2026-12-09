@@ -26,14 +26,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from universal.extract import (CATEGORIES, MODEL_ID, RULES, RULES_V2, SCHEMA, SYSTEM, apply_company_config,  # noqa: E402
-                               call_qwen, checks, num, ocr_paddle, pages, parse_known, png_bytes, text_key)
+                               call_qwen, checks, num, ocr_onnx, ocr_paddle, pages, parse_known, png_bytes, text_key)
 KNOWN_CUSTOMERS = parse_known(os.environ.get("PHASE0_KNOWN_CUSTOMERS"))
 BILLS = Path(os.environ.get("PHASE0_BILLS", ROOT.parent.parent.parent / "samples" / "New bills"))
 if not BILLS.exists():                      # running from the main checkout instead of a worktree
     BILLS = ROOT / "samples" / "New bills"
 OUT = Path(__file__).resolve().parent / "out"
 OPTIONS = ["paddle", "paddle200", "paddle596", "paddle-lines"]
-OCR_OF = {"paddle-lines": "paddle", "paddle200-lines": "paddle200"}            # extraction option -> OCR cache it reuses
+OCR_OF = {"paddle-lines": "paddle", "paddle200-lines": "paddle200", "onnx200-lines": "onnx200"}            # extraction option -> OCR cache it reuses
 REGION = os.environ.get("AWS_REGION", "ap-southeast-2")
 
 
@@ -74,8 +74,8 @@ def ocr_texpense(img):
             "summary": summary, "items": items}
 
 
-OCR = {"paddle": ocr_paddle, "paddle200": ocr_paddle, "paddle596": ocr_paddle, "tdetect": ocr_tdetect, "texpense": ocr_texpense}
-MAX_DPI = {"paddle200": 200}
+OCR = {"onnx200": ocr_onnx, "paddle": ocr_paddle, "paddle200": ocr_paddle, "paddle596": ocr_paddle, "tdetect": ocr_tdetect, "texpense": ocr_texpense}
+MAX_DPI = {"paddle200": 200, "onnx200": 200}
 WIDTH = {"paddle596": 596}
 
 

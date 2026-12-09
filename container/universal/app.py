@@ -1,7 +1,7 @@
 """
 Universal pipeline Lambda (container image): any-format supplier bill PDF -> header, line items, extras, checks.
 
-All pages rendered at up to 200 dpi -> PaddleOCR (no 596 px shrink) -> OCR as lines with x/y ->
+All pages rendered at up to 200 dpi -> PP-OCRv6 medium on ONNX Runtime -> OCR as lines with x/y ->
 one Qwen3 32B call on Bedrock -> company config swap -> arithmetic checks. Same code that Phase 0 scored
 (universal/extract.py).
 
@@ -19,7 +19,7 @@ import time
 from urllib.parse import unquote_plus
 
 from universal.extract import (MAX_DPI, MODEL_ID, apply_company_config, bill_text, build_prompt, call_qwen,
-                               checks, ocr_paddle, pages, parse_known)
+                               checks, ocr_onnx, pages, parse_known)
 
 RESULTS_PREFIX = os.environ.get("RESULTS_PREFIX", "results/")
 MAX_BYTES = 10 * 1024 * 1024
@@ -67,7 +67,7 @@ def process(data, context=None):
             raise TimeoutError(f"Out of time before page {i} of {len(imgs)} "
                                f"(OCR took {timings['ocr_s_per_page']} s per page at {MAX_DPI} dpi)")
         t = time.time()
-        ocr_pages.append(ocr_paddle(img, DET_MAX_SIDE))
+        ocr_pages.append(ocr_onnx(img, DET_MAX_SIDE))
         timings["ocr_s_per_page"].append(round(time.time() - t, 1))
     text = bill_text(ocr_pages)
     answer, usage = call_qwen(build_prompt(text), bedrock(), QWEN_MODEL_ID)
