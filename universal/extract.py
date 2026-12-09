@@ -70,7 +70,7 @@ def ocr_onnx(img, det_max_side=1280):
         from rapidocr import LangDet, LangRec, ModelType, OCRVersion, RapidOCR
         # threads = CPUs this process may use (2 on a 3008 MB Lambda). ONNX Runtime's default counts the
         # host's cores, and too many threads on 2 vCPUs made OCR ~6x slower.
-        threads = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else -1
+        threads = int(os.environ.get("OCR_THREADS", "0")) or (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else -1)
         _onnx[det_max_side] = RapidOCR(params={
             "EngineConfig.onnxruntime.intra_op_num_threads": threads,
             "EngineConfig.onnxruntime.inter_op_num_threads": 1,
