@@ -1,10 +1,20 @@
 AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
 Description: >
-  Bill OCR on EC2: a side benchmark next to the Lambda pipeline (bill-ocr-universal), which it does not change.
-  One small x86 instance, reached only through SSM (no inbound ports), that runs the same container images
-  as the Lambda function. Stop the instance when idle: it bills per second while running.
+  Bill OCR on EC2, next to the Lambda pipeline (bill-ocr-universal), which it does not change.
+  Same API as the Lambda pipeline (POST /jobs, GET /jobs/{id}, same api/ code) with its own bucket; uploads go
+  to an SQS queue that a worker on one small x86 instance reads (container/ec2/worker.py, same handler and
+  image as the Lambda). Reached only through SSM (no inbound ports). Stop the instance when idle: it bills per
+  second while running, and jobs wait in the queue until it is started again.
 
 Parameters:
+  KnownCustomers:
+    Type: String
+    NoEcho: true
+    Description: 'Company config, "Name|VAT;Name|VAT" (same value as the Lambda stack, from samconfig.toml)'
+  AllowedOrigin:
+    Type: String
+    Default: "*"
   InstanceType:
     Type: String
     Default: m7i-flex.large     # 2 vCPU / 8 GB Sapphire Rapids, free-tier eligible on this account, no CPU credits
@@ -58,7 +68,18 @@ Resources:
                   - !Sub "arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*qwen*"
               - Effect: Allow
                 Action: s3:GetObject
-                Resource: !Sub "arn:aws:s3:::${BillsBucket}/ec2test/*"
+                Resource:
+                  - !Sub "arn:aws:s3:::${BillsBucket}/ec2test/*"
+                  - !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}/uploads/*"
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}/results/*"
+              - Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+                Resource: !GetAtt JobQueue.Arn
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/known-customers"
 
   Profile:
     Type: AWS::IAM::InstanceProfile
@@ -89,7 +110,122 @@ Resources:
       Tags:
         - {Key: Name, Value: bill-ocr-bench}
 
+  # ------------------------------------------------------------------ API pipeline (same shape as the Lambda one)
+  JobsBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: JobQueuePolicy
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-bills-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      LifecycleConfiguration:   # demo data is deleted after a day
+        Rules:
+          - {Id: expire-uploads, Status: Enabled, Prefix: uploads/, ExpirationInDays: 1}
+          - {Id: expire-results, Status: Enabled, Prefix: results/, ExpirationInDays: 1}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [POST]
+            AllowedOrigins: [!Ref AllowedOrigin]
+            AllowedHeaders: ["*"]
+            MaxAge: 3000
+      NotificationConfiguration:
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Queue: !GetAtt JobQueue.Arn
+            Filter: {S3Key: {Rules: [{Name: prefix, Value: uploads/}]}}
+
+  JobQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 960            # longer than one bill's 900 s budget
+      MessageRetentionPeriod: 86400     # uploads expire after a day anyway
+      SqsManagedSseEnabled: true
+
+  JobQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref JobQueue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: s3.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: !GetAtt JobQueue.Arn
+            Condition:
+              # bucket by name, not !Ref: the bucket depends on this policy
+              ArnEquals: {aws:SourceArn: !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}"}
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+
+  KnownCustomersParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${AWS::StackName}/known-customers"
+      Type: String
+      Value: !Ref KnownCustomers
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: [!Ref AllowedOrigin]
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [content-type]
+        MaxAge: 3000
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: api/
+      Handler: app.handler
+      Runtime: python3.11
+      Architectures: [x86_64]
+      MemorySize: 256
+      Timeout: 10
+      Environment:
+        Variables:
+          BUCKET: !Ref JobsBucket
+          ACCEPT_TYPES: application/pdf
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub "${JobsBucket.Arn}/uploads/*"
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub "${JobsBucket.Arn}/results/*"
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt JobsBucket.Arn
+      Events:
+        CreateJob:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: POST, Path: /jobs}
+        GetJob:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: GET, Path: "/jobs/{job_id}"}
+
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ApiFunction}"
+      RetentionInDays: 7
+
 Outputs:
+  ApiUrl:
+    Description: EC2 pipeline API base URL (web/config.js)
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+  QueueUrl:
+    Value: !Ref JobQueue
   InstanceId:
     Value: !Ref Instance
   BenchRepoUri:
