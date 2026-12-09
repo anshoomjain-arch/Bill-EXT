@@ -145,7 +145,7 @@ def cmd_extract(opts, runs):
 
 # ---------------------------------------------------------------- normalise, validate, score
 NUMERIC = {"opening_balance", "arrears", "current_charges", "amount_excl_vat", "vat_total", "total_due", "kwh_consumed"}
-ID_FIELDS = {"supplier_vat_no", "customer_vat_no", "site_ref", "document_number", "account_number",
+ID_FIELDS = {"supplier_vat_no", "customer_vat_no", "document_number", "account_number",
              "bank_account_no", "payment_reference"}
 
 

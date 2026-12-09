@@ -64,7 +64,7 @@ def test_pdf_result_shows_header_lines_extras_checks(page):
     upload(page)
     page.wait_for_selector("#results:not([hidden])", timeout=15000)
     header = dict(rows(page, "header"))
-    assert len(header) == 20
+    assert len(header) == 20 and header["Currency"] == "USD"
     assert header["Supplier"] == "Acme Property Fund" and header["Customer"] == "Our Towers (Pty) Ltd"
     assert header["Total due"] == "1,230.00"
     assert header["Due date"] == "—"

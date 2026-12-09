@@ -25,9 +25,9 @@ jobs = {}                      # job_id -> {"polls", "result"}
 # made-up bill: no real supplier data in the repo
 CANNED = {
     "header": {"supplier_name": "Acme Property Fund", "supplier_vat_no": "4111111111",
-               "customer_name": "Our Towers (Pty) Ltd", "customer_vat_no": "4999999999", "site_ref": "12345",
+               "customer_name": "Our Towers (Pty) Ltd", "customer_vat_no": "4999999999",
                "document_number": "INV-0001", "account_number": "ACC001", "document_date": "2026-03-31",
-               "billing_month": "2026-03", "due_date": None, "opening_balance": 1000.0, "arrears": 1000.0,
+               "billing_month": "2026-03", "due_date": None, "currency": "USD", "opening_balance": 1000.0, "arrears": 1000.0,
                "current_charges": 230.0, "amount_excl_vat": 200.0, "vat_total": 30.0, "total_due": 1230.0,
                "kwh_consumed": 150, "bank_name": "Example Bank", "bank_account_no": "123456789",
                "payment_reference": "ACC001"},

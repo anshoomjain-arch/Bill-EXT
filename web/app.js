@@ -8,11 +8,11 @@
   const GIVE_UP_MS = 20 * 60 * 1000;          // reader Lambda timeout is 15 min; the API reports crashes after 16
   const MAX_BYTES = 10 * 1024 * 1024;
   const LABELS = {
-    supplier_name: "Supplier", supplier_vat_no: "Supplier VAT no.", customer_name: "Customer",
-    customer_vat_no: "Customer VAT no.", site_ref: "Site (BS) ref", document_number: "Invoice / document no.",
+    supplier_name: "Supplier", supplier_vat_no: "Supplier tax no.", customer_name: "Customer",
+    customer_vat_no: "Customer tax no.", document_number: "Invoice / document no.",
     account_number: "Account no.", document_date: "Document date", billing_month: "Billing month",
-    due_date: "Due date", opening_balance: "Opening balance", arrears: "Arrears",
-    current_charges: "Current charges", amount_excl_vat: "Total excl. VAT", vat_total: "VAT total",
+    due_date: "Due date", currency: "Currency", opening_balance: "Opening balance", arrears: "Arrears",
+    current_charges: "Current charges", amount_excl_vat: "Total excl. tax", vat_total: "Tax total",
     total_due: "Total due", kwh_consumed: "kWh consumed", bank_name: "Bank", bank_account_no: "Bank account no.",
     payment_reference: "Payment reference",
   };

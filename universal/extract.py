@@ -10,8 +10,8 @@ import time
 
 MODEL_ID = "qwen.qwen3-32b-v1:0"
 MAX_DPI = 200
-CATEGORIES = ["electricity", "water", "rent", "interest", "admin_fee", "deposit", "transfer", "correction",
-              "payment", "vat", "other"]
+CATEGORIES = ["electricity", "water", "gas", "telecom", "rent", "goods", "service", "interest", "admin_fee",
+              "deposit", "transfer", "correction", "payment", "vat", "other"]
 
 
 def png_bytes(img):
@@ -74,6 +74,7 @@ def ocr_onnx(img, det_max_side=1280):
         _onnx[det_max_side] = RapidOCR(params={
             "EngineConfig.onnxruntime.intra_op_num_threads": threads,
             "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+            "EngineConfig.onnxruntime.enable_cpu_mem_arena": True,   # RapidOCR default off: an allocation per crop
             "Global.use_cls": False, "Global.max_side_len": 4000, "Global.log_level": "warning",
             "Det.ocr_version": OCRVersion.PPOCRV6, "Det.model_type": ModelType.MEDIUM, "Det.lang_type": LangDet.EN,
             "Det.limit_type": "max", "Det.limit_side_len": det_max_side,
@@ -106,22 +107,22 @@ def build_prompt(text, rules=None):
 SCHEMA = {
     "header": {
         "supplier_name": "company that issued the bill (legal entity or trading name as printed)",
-        "supplier_vat_no": "supplier VAT registration number, digits only",
+        "supplier_vat_no": "supplier tax registration number (VAT / GST / TIN) as printed, without spaces",
         "customer_name": "billed company (Sold To / Tenant / Consumer)",
-        "customer_vat_no": "customer VAT number, digits only",
-        "site_ref": "tower site number: digits after 'BS' (e.g. 'BS 8872' -> '8872'); null if no BS number is printed",
+        "customer_vat_no": "customer tax registration number (VAT / GST / TIN) as printed, without spaces",
         "document_number": "tax invoice number exactly as printed, without spaces",
         "account_number": "customer account number at the supplier (NOT a bank account); null if none",
         "document_date": "invoice/statement/account date, YYYY-MM-DD",
         "billing_month": "month the bill is for, YYYY-MM",
-        "due_date": "ONLY a printed due date / 'pay on or before' date, YYYY-MM-DD; 'payments up to' or 'received up to' are NOT due dates; null if none",
+        "due_date": "date by which payment is due, YYYY-MM-DD; null if not printed",
+        "currency": "currency of the amounts as an ISO 4217 code (e.g. USD, EUR, GBP, INR, ZAR), from a printed code or currency symbol; null if not shown",
         "opening_balance": "balance brought forward / opening balance before this period's payments, number; on a balance b/f row with several columns take its final AMOUNT column, not excl-VAT or VAT",
         "arrears": "arrears / overdue amount as printed in the summary, number; null if not printed",
         "current_charges": "this period's charges including VAT, number",
-        "amount_excl_vat": "printed total excluding VAT, number; null if no such total is printed",
-        "vat_total": "total VAT, number",
+        "amount_excl_vat": "printed total excluding tax (labelled e.g. 'excl. VAT', 'excl. GST', 'subtotal', 'net amount'), number; null if no such total is printed",
+        "vat_total": "total tax (VAT / GST / sales tax), number",
         "total_due": "final amount due / closing balance, number",
-        "kwh_consumed": "electricity consumption in kWh/units for the period, number; null if none",
+        "kwh_consumed": "metered consumption for the period (kWh or units), number; null if none",
         "bank_name": "supplier's bank for payment",
         "bank_account_no": "supplier's bank account number, digits only",
         "payment_reference": "reference to quote when paying; null if none",
@@ -134,8 +135,8 @@ SCHEMA = {
     "extra": [{"label": "any other labelled value on the bill", "value": "...", "page": 1}],
 }
 
-SYSTEM = ("You extract structured data from the OCR text of a supplier tax invoice / statement (South Africa, "
-          "amounts in ZAR). Use only values that appear in the text: never compute or guess. "
+SYSTEM = ("You extract structured data from the OCR text of a supplier invoice, bill or account statement "
+          "(any country, any currency). Use only values that appear in the text: never compute or guess. "
           "Answer with a single JSON object and nothing else.")
 
 RULES = """Rules:
@@ -143,7 +144,7 @@ RULES = """Rules:
 2. Numbers: plain JSON numbers, no thousands separators; a trailing minus ("500.00-") or brackets mean negative.
 3. Line items: one per charge/payment/credit row of the transaction table. Do NOT include balance brought
    forward, subtotal, total, or ageing rows. Payments and credits are negative.
-4. A VAT row inside the transaction table is a line item with category "vat".
+4. A tax row (VAT / GST / sales tax) inside the transaction table is a line item with category "vat".
 5. The text may span several pages; summary values (totals, due date) can be on any page.
 6. Put every other labelled value (meter readings, ageing buckets, approvals, etc.) in "extra"."""
 
