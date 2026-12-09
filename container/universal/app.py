@@ -106,7 +106,35 @@ def handle_upload(bucket, key, context=None):
     return body
 
 
+def diagnose(event):
+    """Why is OCR slow here? CPU features, thread counts, per-stage OCR time (direct invoke only)."""
+    import onnxruntime
+    flags, model = set(), ""
+    try:
+        for line in open("/proc/cpuinfo"):
+            if line.startswith("flags") and not flags:
+                flags = set(line.split(":", 1)[1].split())
+            elif line.startswith("model name") and not model:
+                model = line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    out = {"cpu_model": model, "os_cpu_count": os.cpu_count(),
+           "usable_cpus": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
+           "flags": sorted(f for f in flags if f.startswith(("avx", "fma", "sse4", "f16c", "amx"))),
+           "onnxruntime": onnxruntime.__version__, "providers": onnxruntime.get_available_providers(),
+           "ocr_threads_env": os.environ.get("OCR_THREADS")}
+    if event.get("pdf_b64"):
+        img = pages(base64.b64decode(event["pdf_b64"]), max_dpi=MAX_DPI)[0]
+        for run in (1, 2):
+            t = time.time()
+            rows = ocr_onnx(img, DET_MAX_SIDE)["rows"]
+            out[f"run{run}"] = {"seconds": round(time.time() - t, 1), "lines": len(rows), **ocr_onnx.last}
+    return out
+
+
 def handler(event, context=None):
+    if event.get("diagnose"):
+        return diagnose(event)
     if "pdf_b64" in event:
         return process(base64.b64decode(event["pdf_b64"]), context)
     return [handle_upload(r["s3"]["bucket"]["name"], unquote_plus(r["s3"]["object"]["key"]), context)

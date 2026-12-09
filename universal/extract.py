@@ -59,6 +59,7 @@ def ocr_paddle(img, det_max_side=None):
 
 
 _onnx = {}
+threads_used = {}
 
 
 def ocr_onnx(img, det_max_side=1280):
@@ -71,6 +72,7 @@ def ocr_onnx(img, det_max_side=1280):
         # threads = CPUs this process may use (2 on a 3008 MB Lambda). ONNX Runtime's default counts the
         # host's cores, and too many threads on 2 vCPUs made OCR ~6x slower.
         threads = int(os.environ.get("OCR_THREADS", "0")) or (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else -1)
+        threads_used[det_max_side] = threads
         _onnx[det_max_side] = RapidOCR(params={
             "EngineConfig.onnxruntime.intra_op_num_threads": threads,
             "EngineConfig.onnxruntime.inter_op_num_threads": 1,
@@ -80,6 +82,7 @@ def ocr_onnx(img, det_max_side=1280):
             "Det.limit_type": "max", "Det.limit_side_len": det_max_side,
             "Rec.ocr_version": OCRVersion.PPOCRV6, "Rec.model_type": ModelType.MEDIUM, "Rec.lang_type": LangRec.EN})
     res = _onnx[det_max_side](np.array(img)[:, :, ::-1].copy())          # BGR, like cv2
+    ocr_onnx.last = {"elapse": getattr(res, "elapse_list", None), "threads": threads_used.get(det_max_side)}
     rows = []
     for box, text, score in zip(res.boxes if res.boxes is not None else [], res.txts or [], res.scores or []):
         xs, ys = [int(pt[0]) for pt in box], [int(pt[1]) for pt in box]
