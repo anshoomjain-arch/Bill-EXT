@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Bill OCR on EC2: a side benchmark next to the Lambda pipeline (bill-ocr-universal), which it does not change.
+  One small x86 instance, reached only through SSM (no inbound ports), that runs the same container images
+  as the Lambda function. Stop the instance when idle: it bills per second while running.
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: m7i-flex.large     # 2 vCPU / 8 GB Sapphire Rapids, free-tier eligible on this account, no CPU credits
+  BillsBucket:
+    Type: String
+    Description: bucket of the Lambda pipeline; the instance only reads its ec2test/ prefix (no Lambda trigger there)
+  LatestAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  # Images for the benchmark. No lifecycle rule and kept if the stack is deleted, so tested images stay.
+  BenchRepo:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: billocrdemo-bench
+
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: bench
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow   # pull from the Lambda repo, pull and push the bench repo
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource:
+                  - !Sub "arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/billocrdemo-universal"
+                  - !GetAtt BenchRepo.Arn
+              - Effect: Allow
+                Action: [ecr:InitiateLayerUpload, ecr:UploadLayerPart, ecr:CompleteLayerUpload, ecr:PutImage]
+                Resource: !GetAtt BenchRepo.Arn
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource:
+                  - "arn:aws:bedrock:*::foundation-model/qwen.*"
+                  - !Sub "arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*qwen*"
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${BillsBucket}/ec2test/*"
+
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref Role]
+
+  NoInbound:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: bill OCR bench - no inbound, all outbound (SSM, ECR, Bedrock, S3)
+
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !Ref LatestAmi
+      IamInstanceProfile: !Ref Profile
+      SecurityGroupIds: [!GetAtt NoInbound.GroupId]
+      MetadataOptions: {HttpTokens: required}
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 30, VolumeType: gp3, Encrypted: true}
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          dnf install -y docker
+          systemctl enable --now docker
+      Tags:
+        - {Key: Name, Value: bill-ocr-bench}
+
+Outputs:
+  InstanceId:
+    Value: !Ref Instance
+  BenchRepoUri:
+    Value: !GetAtt BenchRepo.RepositoryUri
