@@ -103,7 +103,7 @@ Resources:
                 Rules: [{Name: prefix, Value: uploads/}]
     Metadata:
       DockerContext: .
-      Dockerfile: container/universal/Dockerfile
+      Dockerfile: container/universal/Dockerfile.paddle-code
       DockerTag: v1
 
   UniversalLogs:
