@@ -66,8 +66,14 @@ def ocr_onnx(img, det_max_side=1280):
     Same output format as ocr_paddle."""
     import numpy as np
     if det_max_side not in _onnx:
+        import os
         from rapidocr import LangDet, LangRec, ModelType, OCRVersion, RapidOCR
+        # threads = CPUs this process may use (2 on a 3008 MB Lambda). ONNX Runtime's default counts the
+        # host's cores, and too many threads on 2 vCPUs made OCR ~6x slower.
+        threads = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else -1
         _onnx[det_max_side] = RapidOCR(params={
+            "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
             "Global.use_cls": False, "Global.max_side_len": 4000, "Global.log_level": "warning",
             "Det.ocr_version": OCRVersion.PPOCRV6, "Det.model_type": ModelType.MEDIUM, "Det.lang_type": LangDet.EN,
             "Det.limit_type": "max", "Det.limit_side_len": det_max_side,
