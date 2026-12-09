@@ -77,6 +77,7 @@ Resources:
           BEDROCK_REGION: !Ref BedrockRegion
           KNOWN_CUSTOMERS: !Ref KnownCustomers
           MAX_PAGES: !Ref MaxPages
+          BILLOCR_MKLDNN: "1"            # oneDNN CPU speed-up for PaddleOCR
       Policies:
         # bucket referenced by name, not !Ref, to avoid a bucket <-> function circular dependency
         - S3ReadPolicy: {BucketName: !Sub "${AWS::StackName}-bills-${AWS::AccountId}"}

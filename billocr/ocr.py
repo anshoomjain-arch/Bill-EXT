@@ -37,7 +37,8 @@ def get_engine():
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=False,
-            enable_mkldnn=False,
+            # oneDNN CPU speed-up; off unless BILLOCR_MKLDNN=1 (the universal Lambda turns it on)
+            enable_mkldnn=os.environ.get("BILLOCR_MKLDNN") == "1",
             **dirs,
         )
     return _engine
