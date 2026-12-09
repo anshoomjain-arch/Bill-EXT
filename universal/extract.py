@@ -117,7 +117,7 @@ SCHEMA = {
         "account_number": "customer account number at the supplier (NOT a bank account); null if none",
         "document_date": "invoice/statement/account date, YYYY-MM-DD",
         "billing_month": "month the bill is for, YYYY-MM",
-        "due_date": "date by which payment is due, YYYY-MM-DD; null if not printed",
+        "due_date": "date by which payment is due (e.g. 'due date', 'pay by', 'pay on or before'), YYYY-MM-DD; a 'payments up to' / 'payments received up to' date is a statement cut-off, NOT a due date; null if no due date is printed",
         "currency": "currency of the amounts as an ISO 4217 code (e.g. USD, EUR, GBP, INR, ZAR), from a printed code or currency symbol; null if not shown",
         "opening_balance": "balance brought forward / opening balance before this period's payments, number; on a balance b/f row with several columns take its final AMOUNT column, not excl-VAT or VAT",
         "arrears": "arrears / overdue amount as printed in the summary, number; null if not printed",
