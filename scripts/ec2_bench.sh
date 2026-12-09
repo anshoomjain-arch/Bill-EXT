@@ -25,7 +25,7 @@ for f in sorted(glob.glob("/in/*.pdf")) + ["/in/D.pdf"]:          # D twice: sec
 if sys.argv[1:] == ["diagnose"]:
     print(json.dumps(app.handler({"diagnose": True, "pdf_b64": b64("/in/D.pdf")})))
 PY
-ENVS="-e QWEN_MODEL_ID=qwen.qwen3-32b-v1:0 -e BEDROCK_REGION=ap-southeast-2 -e AWS_REGION=ap-southeast-2 -e MAX_PAGES=4"
+ENVS="-e PYTHONPATH=/var/task -e QWEN_MODEL_ID=qwen.qwen3-32b-v1:0 -e BEDROCK_REGION=ap-southeast-2 -e AWS_REGION=ap-southeast-2 -e MAX_PAGES=4"
 echo "== CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2) | avx512: $(grep -c avx512f /proc/cpuinfo) cores"
 echo "== ONNX (image 77dc)"
 docker run --rm --network host $ENVS -v /bench:/in --entrypoint python $ONNX /in/run.py diagnose
