@@ -97,7 +97,7 @@ td.empty { color: var(--muted); font-style: italic; }
 .checks li { display: inline-block; margin: 0 8px 8px 0; padding: 4px 10px; border-radius: 6px; background: var(--section-bg); }
 .checks li.pass { background: var(--pass-bg); color: var(--pass-ink); font-weight: 600; }
 .checks li.review { background: var(--review-bg); color: var(--review-ink); font-weight: 600; }
-th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th.num, td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .results-head button + button { margin-left: 8px; }
 details { margin-top: 24px; }
 summary { cursor: pointer; color: var(--accent); font-weight: 600; }
