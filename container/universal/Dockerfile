@@ -23,8 +23,10 @@ COPY container/universal/app.py .
 
 ENV HOME=/tmp PYTHONUNBUFFERED=1
 
-# download the PP-OCRv6 medium ONNX models now (Lambda's code folder is read-only) and fail the build if broken
-RUN python -c "from PIL import Image; from universal.extract import ocr_onnx; ocr_onnx(Image.new('RGB', (400, 200), 'white')); import app; print('models OK')"
+# download the PP-OCRv6 medium ONNX models now (Lambda's code folder is read-only): the page must contain text,
+# because RapidOCR fetches the recognition model only when it has a line to read. Fails the build if broken.
+COPY container/universal/build_check.py .
+RUN python build_check.py && rm build_check.py
 
 ENTRYPOINT ["python", "-m", "awslambdaric"]
 CMD ["app.handler"]

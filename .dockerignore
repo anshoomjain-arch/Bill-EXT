@@ -7,4 +7,5 @@
 !container/qwen/app.py
 !universal/
 !container/universal/app.py
+!container/universal/build_check.py
 **/__pycache__
