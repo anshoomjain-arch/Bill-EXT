@@ -21,6 +21,10 @@ Parameters:
   BillsBucket:
     Type: String
     Description: bucket of the Lambda pipeline; the instance only reads its ec2test/ prefix (no Lambda trigger there)
+  WorkerImageTag:
+    Type: String
+    Default: paddle-universalfunction-aa20e7ab3fce-v1
+    Description: image in billocrdemo-bench the worker runs (the same image as the Lambda function)
   LatestAmi:
     # Pinned on purpose: "latest AL2023" re-resolves on every deploy, and a new AMI makes CloudFormation
     # replace (terminate) the instance. Change this only when replacing the instance is intended.
@@ -110,10 +114,15 @@ Resources:
         - DeviceName: /dev/xvda
           Ebs: {VolumeSize: 30, VolumeType: gp3, Encrypted: true}
       UserData:
-        Fn::Base64: |
+        # First boot only: Docker, then the worker (scripts/ec2_worker_setup.sh, copied to ec2test/ by the
+        # deploy). A replaced instance therefore comes back working; the container restarts on every boot.
+        Fn::Base64: !Sub |
           #!/bin/bash
+          export AWS_DEFAULT_REGION=${AWS::Region}
           dnf install -y docker
           systemctl enable --now docker
+          aws s3 cp --quiet s3://${BillsBucket}/ec2test/ec2_worker_setup.sh /root/ec2_worker_setup.sh
+          bash /root/ec2_worker_setup.sh ${BillsBucket} ${JobQueue} ${WorkerImageTag}
       Tags:
         - {Key: Name, Value: bill-ocr-bench}
 
