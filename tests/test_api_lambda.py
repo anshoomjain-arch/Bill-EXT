@@ -140,3 +140,20 @@ def test_crashed_reader_reported_as_error(fake, monkeypatch):
     assert call("GET /jobs/{job_id}", job_id=jid)[1]["status"] == "processing"
     code, body = call("GET /jobs/{job_id}", job_id=old)
     assert code == 200 and body["status"] == "error" and "without a result" in body["error"]
+
+
+def test_wake_worker_starts_instance_only_when_configured(monkeypatch):
+    calls = []
+
+    class FakeEc2:
+        def start_instances(self, InstanceIds):
+            calls.append(InstanceIds)
+            raise ClientError({"Error": {"Code": "IncorrectInstanceState"}}, "StartInstances")
+
+    monkeypatch.setattr(api.boto3, "client", lambda name, **kw: FakeEc2())
+    monkeypatch.setattr(api, "WAKE_INSTANCE_ID", None)
+    api.wake_worker()                       # Lambda stack: no instance, no call
+    assert calls == []
+    monkeypatch.setattr(api, "WAKE_INSTANCE_ID", "i-123")
+    api.wake_worker()                       # EC2 stack: starts it, and a refusal does not fail the request
+    assert calls == [["i-123"]]

@@ -77,6 +77,11 @@ Resources:
               - Effect: Allow
                 Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
                 Resource: !GetAtt JobQueue.Arn
+              - Effect: Allow          # the worker stops its own instance when idle
+                Action: ec2:StopInstances
+                Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                Condition:             # by tag: the role cannot name the instance (circular reference)
+                  StringEquals: {aws:ResourceTag/Name: bill-ocr-bench}
               - Effect: Allow
                 Action: ssm:GetParameter
                 Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/known-customers"
@@ -195,6 +200,7 @@ Resources:
         Variables:
           BUCKET: !Ref JobsBucket
           ACCEPT_TYPES: application/pdf
+          WAKE_INSTANCE_ID: !Ref Instance     # POST /jobs starts the worker if it is stopped
       Policies:
         - Statement:
             - Effect: Allow
@@ -206,6 +212,9 @@ Resources:
             - Effect: Allow
               Action: s3:ListBucket
               Resource: !GetAtt JobsBucket.Arn
+            - Effect: Allow
+              Action: ec2:StartInstances
+              Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}"
       Events:
         CreateJob:
           Type: HttpApi
