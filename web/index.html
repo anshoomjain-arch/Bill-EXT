@@ -15,6 +15,14 @@
       picks out the common fields, each line item and any other labelled values.</p>
   </header>
 
+  <section class="card" id="worker" hidden aria-labelledby="worker-h">
+    <h2 id="worker-h">EC2 reader</h2>
+    <p>State: <strong id="worker-state" aria-live="polite"></strong>. Turn it on before uploading; bills read
+      about 30 s after it shows "running". Turn it off when done: it costs while on.</p>
+    <button id="worker-start" type="button">Turn on</button>
+    <button id="worker-stop" type="button" class="secondary">Turn off</button>
+  </section>
+
   <section class="card" aria-labelledby="upload-h">
     <h2 id="upload-h">1. Upload bill</h2>
     <form id="upload-form">

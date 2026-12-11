@@ -98,6 +98,23 @@
     return data;
   }
 
+  // EC2 reader on/off panel. The Lambda API has no /worker route, so there the panel stays hidden.
+  async function worker(action) {
+    try {
+      const w = await call(action ? "POST" : "GET", action ? "/worker/" + action : "/worker");
+      $("worker").hidden = false;
+      $("worker-state").textContent = w.state;
+      $("worker-start").disabled = w.state !== "stopped";
+      $("worker-stop").disabled = w.state !== "running";
+      if (w.state === "pending" || w.state === "stopping") setTimeout(() => worker(), 5000);
+    } catch (err) {
+      if (action) $("worker-state").textContent = err.message;
+    }
+  }
+  $("worker-start").addEventListener("click", () => worker("start"));
+  $("worker-stop").addEventListener("click", () => worker("stop"));
+  worker();
+
   async function poll(jobId) {
     const started = Date.now();
     let misses = 0;

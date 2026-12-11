@@ -83,11 +83,6 @@ Resources:
               - Effect: Allow
                 Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
                 Resource: !GetAtt JobQueue.Arn
-              - Effect: Allow          # the worker stops its own instance when idle
-                Action: ec2:StopInstances
-                Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
-                Condition:             # by tag: the role cannot name the instance (circular reference)
-                  StringEquals: {aws:ResourceTag/Name: bill-ocr-bench}
               - Effect: Allow
                 Action: ssm:GetParameter
                 Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/known-customers"
@@ -211,7 +206,7 @@ Resources:
         Variables:
           BUCKET: !Ref JobsBucket
           ACCEPT_TYPES: application/pdf
-          WAKE_INSTANCE_ID: !Ref Instance     # POST /jobs starts the worker if it is stopped
+          WORKER_INSTANCE_ID: !Ref Instance   # the page turns the reader on/off (GET /worker, POST /worker/...)
       Policies:
         - Statement:
             - Effect: Allow
@@ -224,8 +219,11 @@ Resources:
               Action: s3:ListBucket
               Resource: !GetAtt JobsBucket.Arn
             - Effect: Allow
-              Action: ec2:StartInstances
+              Action: [ec2:StartInstances, ec2:StopInstances]
               Resource: !Sub "arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}"
+            - Effect: Allow
+              Action: ec2:DescribeInstances   # has no resource-level permissions
+              Resource: "*"
       Events:
         CreateJob:
           Type: HttpApi
@@ -233,6 +231,12 @@ Resources:
         GetJob:
           Type: HttpApi
           Properties: {ApiId: !Ref HttpApi, Method: GET, Path: "/jobs/{job_id}"}
+        GetWorker:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: GET, Path: /worker}
+        WorkerAction:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: POST, Path: "/worker/{action}"}
 
   ApiLogs:
     Type: AWS::Logs::LogGroup

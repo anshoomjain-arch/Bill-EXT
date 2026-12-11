@@ -30,7 +30,7 @@ JOB_ID = re.compile(r"[0-9a-f]{32}")
 # so new jobs are refused while this many bills are still being read (OCR runs up to 15 min).
 MAX_ACTIVE_JOBS = int(os.environ.get("MAX_ACTIVE_JOBS", "2"))
 ACTIVE_WINDOW = timedelta(minutes=16)
-WAKE_INSTANCE_ID = os.environ.get("WAKE_INSTANCE_ID")   # EC2 stack only: start the worker on demand
+WORKER_INSTANCE_ID = os.environ.get("WORKER_INSTANCE_ID")   # EC2 stack only: the page turns the reader on/off
 
 _s3 = None
 
@@ -68,14 +68,20 @@ def active_jobs():
     return sum(1 for j in ids if not result_exists(j))
 
 
-def wake_worker():
-    """Start the EC2 worker if it is stopped. Never fails the request: the job waits in the queue anyway."""
-    if not WAKE_INSTANCE_ID:
-        return
+def worker(action=None):
+    """GET /worker: state of the EC2 reader; POST /worker/start|stop turns it on/off. 404 on the Lambda stack."""
+    if not WORKER_INSTANCE_ID or action not in (None, "start", "stop"):
+        return response(404, {"error": "Not found"})
+    ec2 = boto3.client("ec2")
     try:
-        boto3.client("ec2").start_instances(InstanceIds=[WAKE_INSTANCE_ID])
-    except ClientError as e:            # e.g. still stopping: the next upload starts it
-        print("wake failed:", e)
+        if action == "start":
+            ec2.start_instances(InstanceIds=[WORKER_INSTANCE_ID])
+        elif action == "stop":
+            ec2.stop_instances(InstanceIds=[WORKER_INSTANCE_ID])
+    except ClientError as e:            # e.g. start while it is still stopping
+        return response(409, {"error": e.response["Error"].get("Message", "Try again in a minute")})
+    inst = ec2.describe_instances(InstanceIds=[WORKER_INSTANCE_ID])["Reservations"][0]["Instances"][0]
+    return response(200, {"state": inst["State"]["Name"]})
 
 
 def create_job(event):
@@ -98,7 +104,6 @@ def create_job(event):
         Conditions=[{"Content-Type": content_type}, ["content-length-range", 1, MAX_BYTES]],
         ExpiresIn=UPLOAD_TTL,
     )
-    wake_worker()
     return response(201, {"job_id": job_id, "upload": upload})
 
 
@@ -129,4 +134,8 @@ def handler(event, context=None):
         return create_job(event)
     if route == "GET /jobs/{job_id}":
         return get_job((event.get("pathParameters") or {}).get("job_id"))
+    if route == "GET /worker":
+        return worker()
+    if route == "POST /worker/{action}":
+        return worker((event.get("pathParameters") or {}).get("action"))
     return response(404, {"error": "Not found"})

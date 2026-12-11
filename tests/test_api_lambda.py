@@ -142,18 +142,27 @@ def test_crashed_reader_reported_as_error(fake, monkeypatch):
     assert code == 200 and body["status"] == "error" and "without a result" in body["error"]
 
 
-def test_wake_worker_starts_instance_only_when_configured(monkeypatch):
+def test_worker_routes(monkeypatch):
     calls = []
 
     class FakeEc2:
         def start_instances(self, InstanceIds):
-            calls.append(InstanceIds)
-            raise ClientError({"Error": {"Code": "IncorrectInstanceState"}}, "StartInstances")
+            calls.append(("start", InstanceIds))
+
+        def stop_instances(self, InstanceIds):
+            calls.append(("stop", InstanceIds))
+            raise ClientError({"Error": {"Code": "IncorrectInstanceState", "Message": "busy"}}, "StopInstances")
+
+        def describe_instances(self, InstanceIds):
+            return {"Reservations": [{"Instances": [{"State": {"Name": "pending"}}]}]}
 
     monkeypatch.setattr(api.boto3, "client", lambda name, **kw: FakeEc2())
-    monkeypatch.setattr(api, "WAKE_INSTANCE_ID", None)
-    api.wake_worker()                       # Lambda stack: no instance, no call
-    assert calls == []
-    monkeypatch.setattr(api, "WAKE_INSTANCE_ID", "i-123")
-    api.wake_worker()                       # EC2 stack: starts it, and a refusal does not fail the request
-    assert calls == [["i-123"]]
+    route = lambda key, action=None: api.handler({"routeKey": key, "pathParameters": {"action": action}})
+    monkeypatch.setattr(api, "WORKER_INSTANCE_ID", None)
+    assert route("GET /worker")["statusCode"] == 404                     # Lambda stack: no panel
+    monkeypatch.setattr(api, "WORKER_INSTANCE_ID", "i-123")
+    r = route("POST /worker/{action}", "start")
+    assert r["statusCode"] == 200 and json.loads(r["body"]) == {"state": "pending"}
+    assert route("POST /worker/{action}", "stop")["statusCode"] == 409   # AWS refusal reported, not a crash
+    assert route("POST /worker/{action}", "reboot")["statusCode"] == 404
+    assert calls == [("start", ["i-123"]), ("stop", ["i-123"])]
