@@ -106,7 +106,8 @@
       $("worker-state").textContent = w.state;
       $("worker-start").disabled = w.state !== "stopped";
       $("worker-stop").disabled = w.state !== "running";
-      if (w.state === "pending" || w.state === "stopping") setTimeout(() => worker(), 5000);
+      // AWS reports the new state a moment late, so re-check after a click too
+      if (action || w.state === "pending" || w.state === "stopping") setTimeout(() => worker(), 5000);
     } catch (err) {
       if (action) $("worker-state").textContent = err.message;
     }
