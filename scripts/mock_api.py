@@ -33,6 +33,7 @@ CANNED = {
                "payment_reference": "ACC001"},
     "line_items": [{"date": "2026-03-31", "description": "Electricity 150 kWh", "category": "electricity",
                     "quantity": 150, "amount_excl_vat": 200.0, "vat": 30.0, "amount_incl_vat": 230.0}],
+    "taxes": [{"type": "VAT", "rate": 15, "taxable_amount": 200.0, "amount": 30.0}],
     "extra": [{"label": "Meter no.", "value": "M-778", "page": 1}],
     "checks": {"opening + lines = total due": True, "arrears + current = total due": True,
                "each row: excl + VAT = incl": True},

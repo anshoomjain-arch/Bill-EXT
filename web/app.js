@@ -8,7 +8,7 @@
   const GIVE_UP_MS = 20 * 60 * 1000;          // reader Lambda timeout is 15 min; the API reports crashes after 16
   const MAX_BYTES = 10 * 1024 * 1024;
   const LABELS = {
-    supplier_name: "Supplier", supplier_vat_no: "Supplier tax no.", customer_name: "Customer",
+    document_type: "Document type", supplier_name: "Supplier", supplier_vat_no: "Supplier tax no.", customer_name: "Customer",
     customer_vat_no: "Customer tax no.", document_number: "Invoice / document no.",
     account_number: "Account no.", document_date: "Document date", billing_month: "Billing month",
     due_date: "Due date", currency: "Currency", opening_balance: "Opening balance", arrears: "Arrears",
@@ -160,6 +160,8 @@
       [[LABELS[k]], [empty(h[k]) ? null : MONEY.has(k) ? money(h[k]) : String(h[k]), MONEY.has(k) ? "num" : ""]]));
     fill("lines", (r.line_items || []).map((li) => [[li.date], [li.description], [li.category], [li.quantity],
       ...["amount_excl_vat", "vat", "amount_incl_vat"].map((k) => [empty(li[k]) ? null : money(li[k]), "num"])]));
+    fill("taxes", (r.taxes || []).map((t) => [[t.type], [empty(t.rate) ? null : String(t.rate), "num"],
+      ...["taxable_amount", "amount"].map((k) => [empty(t[k]) ? null : money(t[k]), "num"])]));
     fill("extra", (r.extra || []).map((x) => [[x.label], [empty(x.value) ? null : String(x.value)], [x.page]]));
 
     const ul = $("checks");
@@ -213,6 +215,8 @@
     (last.line_items || []).forEach((li, i) => rows.push(["Line items", `Line ${i + 1}`,
       [li.date, li.description, li.category, li.quantity, li.amount_excl_vat, li.vat, li.amount_incl_vat]
         .map((v) => v ?? "").join(" | ")]));
+    (last.taxes || []).forEach((t) => rows.push(["Taxes", t.type,
+      [t.rate, t.taxable_amount, t.amount].map((v) => v ?? "").join(" | ")]));
     (last.extra || []).forEach((x) => rows.push(["Other values", x.label, x.value]));
     download("bill.csv", "text/csv", "﻿" + rows.map((r) => r.map(q).join(",")).join("\r\n"));
   });

@@ -1,7 +1,8 @@
 # Universal image, Paddle OCR: the last full Paddle build (Dockerfile.paddle, pushed 2026-12-09 12:00) with the
 # current code copied over it. Rebuilding Paddle from scratch needs ~5 GB of local disk; this needs ~3 GB.
 # shortcut: pinned base, so requirements/model changes need a full Dockerfile.paddle build (and a new digest here).
-FROM 182243447281.dkr.ecr.ap-southeast-2.amazonaws.com/billocrdemo-universal@sha256:2289424ab51c397e6d2bd408805b62619c5608ce11b651e9df34618f1d3efd84
+# Base is the copy in billocrdemo-bench (no lifecycle rule): the keep-2 rule on billocrdemo-universal deleted the original.
+FROM 182243447281.dkr.ecr.ap-southeast-2.amazonaws.com/billocrdemo-bench@sha256:23c8c2992318003f3aa520b61ef0fcc894db16556a7e29ccf2e7376789348153
 
 WORKDIR /var/task
 COPY billocr/ billocr/

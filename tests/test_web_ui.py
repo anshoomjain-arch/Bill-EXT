@@ -64,12 +64,13 @@ def test_pdf_result_shows_header_lines_extras_checks(page):
     upload(page)
     page.wait_for_selector("#results:not([hidden])", timeout=15000)
     header = dict(rows(page, "header"))
-    assert len(header) == 20 and header["Currency"] == "USD"
+    assert len(header) == 21 and header["Currency"] == "USD"
     assert header["Supplier"] == "Acme Property Fund" and header["Customer"] == "Our Towers (Pty) Ltd"
     assert header["Total due"] == "1,230.00"
     assert header["Due date"] == "—"
     lines = rows(page, "lines")
     assert len(lines) == 1 and lines[0][1] == "Electricity 150 kWh" and lines[0][2] == "electricity"
+    assert rows(page, "taxes") == [["VAT", "15", "200.00", "30.00"]]
     assert rows(page, "extra") == [["Meter no.", "M-778", "1"]]
     checks = page.locator("#checks li.pass").all_inner_texts()
     assert len(checks) == 3 and "opening + lines = total due" in checks[0]

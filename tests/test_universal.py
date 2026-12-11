@@ -21,6 +21,7 @@ ANSWER = {
                "total_due": "1,230.00"},
     "line_items": [{"description": "Electricity", "category": "electricity",
                     "amount_excl_vat": 200, "vat": 30, "amount_incl_vat": 230}],
+    "taxes": [{"type": "VAT", "rate": 15, "taxable_amount": 200, "amount": 30}],
     "extra": [{"label": "Meter", "value": "M1", "page": 1}],
 }
 
@@ -76,6 +77,7 @@ def test_pdf_read_all_pages_swapped_and_checked(stubbed):
     prompt = stubbed.calls[0]["messages"][0]["content"][0]["text"]
     assert "===== PAGE 2 =====" in prompt and "TOTAL DUE 1 230.00" in prompt and "13. Never calculate" in prompt
     assert stubbed.calls[0]["inferenceConfig"]["temperature"] == 0
+    assert r["taxes"] == [{"type": "VAT", "rate": 15, "taxable_amount": 200, "amount": 30}]
     h = r["header"]
     assert h["supplier_name"] == "Acme Property Fund" and h["customer_name"] == "Our Towers (Pty) Ltd"
     assert h["supplier_vat_no"] == "4111111111" and h["customer_vat_no"] == "4999999999"
