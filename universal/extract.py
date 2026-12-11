@@ -10,8 +10,8 @@ import time
 
 MODEL_ID = "qwen.qwen3-32b-v1:0"
 MAX_DPI = 200
-CATEGORIES = ["electricity", "water", "gas", "telecom", "rent", "goods", "service", "interest", "admin_fee",
-              "deposit", "transfer", "correction", "payment", "vat", "other"]
+CATEGORIES = ["goods", "service", "rent", "electricity", "water", "gas", "telecom", "transport", "fee",
+              "admin_fee", "interest", "discount", "deposit", "transfer", "correction", "payment", "tax", "other"]
 
 
 def png_bytes(img):
@@ -108,38 +108,45 @@ def build_prompt(text, rules=None):
 
 
 SCHEMA = {
+    # Key names are kept for the page, CSV and checks; "vat" in a key means any tax (VAT, GST, sales tax, ...).
     "header": {
-        "supplier_name": "company that issued the bill (legal entity or trading name as printed)",
-        "supplier_vat_no": "supplier tax registration number (VAT / GST / TIN) as printed, without spaces",
-        "customer_name": "billed company (Sold To / Tenant / Consumer)",
-        "customer_vat_no": "customer tax registration number (VAT / GST / TIN) as printed, without spaces",
-        "document_number": "tax invoice number exactly as printed, without spaces",
+        "document_type": "kind of document: invoice, tax invoice, receipt, credit note, debit note, statement, utility bill, quotation, purchase order, or other",
+        "supplier_name": "party that issued the document and is to be paid (legal or trading name as printed)",
+        "supplier_vat_no": "supplier tax registration number as printed (VAT, GST/GSTIN, TIN, ABN, EIN, TRN, etc.), without spaces",
+        "customer_name": "party the document is addressed to / billed to",
+        "customer_vat_no": "customer tax registration number as printed, without spaces; null if none",
+        "document_number": "document number as printed (invoice / receipt / statement / credit note no.), without spaces",
         "account_number": "customer account number at the supplier (NOT a bank account); null if none",
-        "document_date": "invoice/statement/account date, YYYY-MM-DD",
-        "billing_month": "month the bill is for, YYYY-MM",
-        "due_date": "date by which payment is due (e.g. 'due date', 'pay by', 'pay on or before'), YYYY-MM-DD; a 'payments up to' / 'payments received up to' date is a statement cut-off, NOT a due date; null if no due date is printed",
-        "currency": "currency of the amounts as an ISO 4217 code (e.g. USD, EUR, GBP, INR, ZAR), from a printed code or currency symbol; null if not shown",
-        "opening_balance": "balance brought forward / opening balance before this period's payments, number; on a balance b/f row with several columns take its final AMOUNT column, not excl-VAT or VAT",
-        "arrears": "arrears / overdue amount as printed in the summary, number; null if not printed",
-        "current_charges": "this period's charges including VAT, number",
-        "amount_excl_vat": "printed total excluding tax (labelled e.g. 'excl. VAT', 'excl. GST', 'subtotal', 'net amount'), number; null if no such total is printed",
-        "vat_total": "total tax (VAT / GST / sales tax), number",
-        "total_due": "final amount due / closing balance, number",
-        "kwh_consumed": "metered consumption for the period (kWh or units), number; null if none",
-        "bank_name": "supplier's bank for payment",
-        "bank_account_no": "supplier's bank account number, digits only",
+        "document_date": "issue date of the document, YYYY-MM-DD",
+        "billing_month": "month the document is for, YYYY-MM (see rule 9)",
+        "due_date": "date by which payment is due (e.g. 'due date', 'pay by', 'payable before'), YYYY-MM-DD; a 'payments up to' / 'payments received up to' date is a statement cut-off, NOT a due date; null if no due date is printed",
+        "currency": "ISO 4217 code of the amounts, from a printed code or symbol (e.g. EUR, GBP, INR, ZAR, JPY); for an ambiguous symbol like $ use the document's country; null if not shown",
+        "opening_balance": "balance brought forward / previous balance before this period, number; on a row with several amount columns take its final total column",
+        "arrears": "overdue / past-due amount as printed in the summary, number; null if not printed",
+        "current_charges": "this period's charges including tax, number",
+        "amount_excl_vat": "printed total before tax (e.g. 'subtotal', 'net amount', 'taxable value', 'excl. VAT/GST/tax'), number; null if not printed",
+        "vat_total": "printed total of all taxes, number; null if only separate taxes are printed without a total",
+        "total_due": "final amount payable / grand total / closing balance, number",
+        "kwh_consumed": "metered consumption for the period (kWh, m3, litres or units), number; null if none",
+        "bank_name": "supplier's bank for payment; null if none",
+        "bank_account_no": "bank account number the payment goes into (banking details or deposit slip), usually digits only, or an IBAN; NOT the customer's account number at the supplier and NOT a payment reference; null if none",
         "payment_reference": "reference to quote when paying; null if none",
     },
+    "taxes": [{
+        "type": "tax name as printed, e.g. VAT, GST, CGST, SGST, IGST, HST, PST, QST, sales tax, service tax, excise, levy, withholding tax",
+        "rate": "percent as a number, or null", "taxable_amount": "amount the tax is charged on, or null",
+        "amount": "tax amount, number"}],
     "line_items": [{
         "date": "YYYY-MM-DD or null", "description": "row text",
         "category": "one of: " + ", ".join(CATEGORIES),
-        "quantity": "units/kWh on the row or null", "amount_excl_vat": "number or null",
-        "vat": "number or null", "amount_incl_vat": "number or null (the row's final amount)"}],
-    "extra": [{"label": "any other labelled value on the bill", "value": "...", "page": 1}],
+        "quantity": "quantity or units on the row, or null", "amount_excl_vat": "row amount before tax, or null",
+        "vat": "tax amount on the row (any tax), or null", "amount_incl_vat": "the row's final amount, or null"}],
+    "extra": [{"label": "any other labelled value on the document", "value": "...", "page": 1}],
 }
 
-SYSTEM = ("You extract structured data from the OCR text of a supplier invoice, bill or account statement "
-          "(any country, any currency). Use only values that appear in the text: never compute or guess. "
+SYSTEM = ("You extract structured data from the OCR text of a financial document such as an invoice, receipt, "
+          "bill or account statement, from any country, in any language and currency, with any kind of tax. "
+          "Use only values that appear in the text: never compute or guess. "
           "Answer with a single JSON object and nothing else.")
 
 RULES = """Rules:
@@ -151,19 +158,38 @@ RULES = """Rules:
 5. The text may span several pages; summary values (totals, due date) can be on any page.
 6. Put every other labelled value (meter readings, ageing buckets, approvals, etc.) in "extra"."""
 
-# v2: general rules from the v1 error review (no bill- or customer-specific hints)
-RULES_V2 = RULES + """
-7. Supplier vs customer: the SUPPLIER issued the bill and is the one to be paid: the letterhead / logo company,
-   the entity whose VAT and registration numbers are printed as the issuer, the principal in "on behalf of X",
-   and the account holder of the banking details. The CUSTOMER is the addressee: "Tenant", "Sold To",
-   "Consumer", "Bill To", or the postal address block the bill is sent to. A "t/a ..." (trading as) after a
-   name belongs to that same party.
-8. "Signed by" / DocuSign stamps and their dates are approvals, never the document date or due date: put
-   them in "extra".
-9. billing_month comes from "Statement for", "For the month", or the document date, not from the
-   consumption period of one line item.
-10. arrears: the summary value labelled Arrears, Arrears/Prepaid, Overdue, or Previous balance outstanding.
-11. Never calculate a value. If a total is not printed as such, use null."""
+# v2: generic for any country, language and tax (no document-, country- or customer-specific hints)
+RULES_V2 = """Rules:
+1. Follow the schema exactly. Use null when a value is not printed. Copy names, numbers and references exactly
+   as printed: do not translate or correct them.
+2. The document can be from any country and in any language: read its labels in that language.
+3. Numbers: plain JSON numbers with "." as the decimal point and no thousands separators. Follow the document's
+   own format: "1.234,56" and "1 234,56" are 1234.56, "1,23,456.00" is 123456.00. A trailing minus ("500.00-"),
+   "CR" or brackets mean negative.
+4. Dates: YYYY-MM-DD. If a date such as 03/04/2026 is ambiguous, follow the document's country and its other
+   dates.
+5. Line items: one per charge, product, service, payment or credit row of the item / transaction table. Do NOT
+   include balance brought forward (e.g. "Balance B/F", "Opening balance"), subtotal, total or ageing rows.
+   Payments, credits and discounts are negative. A line of text with no amount that continues the row above
+   (a wrapped description) belongs to that row, not a new line item.
+6. A tax row (VAT, GST, sales tax or any other tax) inside the item / transaction table, e.g. a row "VAT 150.00",
+   is a line item with category "tax", even when the same tax is also in the summary. In addition, list every tax in "taxes" as printed, one entry per tax and rate (e.g. CGST 9%
+   and SGST 9% are two entries).
+7. Supplier vs customer: the SUPPLIER issued the document and is the one to be paid: the letterhead / logo
+   company, the party whose tax and registration numbers are printed as the issuer, the principal in "on behalf
+   of X", and the account holder of the banking details. The CUSTOMER is the addressee: "Bill To", "Sold To",
+   "Customer", "Buyer", "Tenant", "Consumer", or the address block the document is sent to. A "t/a" (trading as)
+   after a name belongs to that same party.
+8. Signatures, stamps and approvals (e.g. "Signed by", e-signature envelopes) and their dates go in "extra";
+   they are never the document date or due date.
+9. billing_month: the month the document is for, as labelled (e.g. "statement for", "invoice for the month of",
+   "billing period"), otherwise the month of the document date. Never the consumption, reading or service period
+   of one line item.
+10. arrears: the summary value labelled e.g. arrears, arrears/prepaid, overdue, past due or previous balance
+   outstanding.
+11. Summary values (totals, taxes, due date) can be on any page.
+12. Put every other labelled value (meter readings, ageing buckets, references, approvals, etc.) in "extra".
+13. Never calculate a value or derive it from other values. If it is not printed, use null."""
 
 
 def call_qwen(prompt, client, model_id=MODEL_ID):

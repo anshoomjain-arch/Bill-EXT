@@ -74,7 +74,7 @@ def stubbed(monkeypatch):
 def test_pdf_read_all_pages_swapped_and_checked(stubbed):
     r = uapp.process(b"%PDF-1.7 fake")
     prompt = stubbed.calls[0]["messages"][0]["content"][0]["text"]
-    assert "===== PAGE 2 =====" in prompt and "TOTAL DUE 1 230.00" in prompt and "11. Never calculate" in prompt
+    assert "===== PAGE 2 =====" in prompt and "TOTAL DUE 1 230.00" in prompt and "13. Never calculate" in prompt
     assert stubbed.calls[0]["inferenceConfig"]["temperature"] == 0
     h = r["header"]
     assert h["supplier_name"] == "Acme Property Fund" and h["customer_name"] == "Our Towers (Pty) Ltd"
