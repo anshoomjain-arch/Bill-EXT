@@ -33,7 +33,16 @@
       <button id="submit" type="submit" disabled>Read bill</button>
     </form>
     <p id="status" role="status" aria-live="polite"></p>
+    <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
   </section>
+
+  <dialog id="health" aria-labelledby="health-h">
+    <h2 id="health-h">The bill can't be read right now</h2>
+    <ul id="health-problems"></ul>
+    <p id="health-note">Your bill is saved and will be read as soon as this is fixed. Keep this page open.</p>
+    <button id="health-start" type="button">Turn on EC2 reader</button>
+    <button id="health-close" type="button" class="secondary">Close</button>
+  </dialog>
 
   <section class="card" id="results" hidden aria-labelledby="results-h">
     <div class="results-head">

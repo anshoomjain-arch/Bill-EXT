@@ -201,12 +201,15 @@ Resources:
       Runtime: python3.11
       Architectures: [x86_64]
       MemorySize: 256
-      Timeout: 10
+      Timeout: 20                           # GET /worker?job= checks EC2, S3, SQS and Qwen (each <= 6 s)
       Environment:
         Variables:
           BUCKET: !Ref JobsBucket
           ACCEPT_TYPES: application/pdf
           WORKER_INSTANCE_ID: !Ref Instance   # the page turns the reader on/off (GET /worker, POST /worker/...)
+          QUEUE_URL: !Ref JobQueue            # GET /worker?job=: is the bill waiting or being read
+          QWEN_MODEL_ID: qwen.qwen3-32b-v1:0  # GET /worker?job=: 1-token check, cached 5 min
+          BEDROCK_REGION: !Ref AWS::Region
       Policies:
         - Statement:
             - Effect: Allow
@@ -224,6 +227,14 @@ Resources:
             - Effect: Allow
               Action: ec2:DescribeInstances   # has no resource-level permissions
               Resource: "*"
+            - Effect: Allow
+              Action: sqs:GetQueueAttributes
+              Resource: !GetAtt JobQueue.Arn
+            - Effect: Allow                   # Qwen models only
+              Action: bedrock:InvokeModel
+              Resource:
+                - "arn:aws:bedrock:*::foundation-model/qwen.*"
+                - !Sub "arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*qwen*"
       Events:
         CreateJob:
           Type: HttpApi

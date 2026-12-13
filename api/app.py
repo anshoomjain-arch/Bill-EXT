@@ -8,6 +8,9 @@ POST /jobs              {"content_type": "image/png" | "image/jpeg" | "applicati
 GET  /jobs/{job_id}
     -> 200 {"job_id": ..., "status": "processing"}         until the OCR Lambda finishes
     -> 200 contents of results/<job_id>.json                status "done" or "error"
+EC2 stack only (404 elsewhere):
+GET  /worker[?job=<job_id>]  -> 200 {"state": ...}; with job also {"services": {...}, "problems": [...]}
+POST /worker/start|stop      -> 200 {"state": ...}
 """
 import json
 import os
@@ -31,6 +34,12 @@ JOB_ID = re.compile(r"[0-9a-f]{32}")
 MAX_ACTIVE_JOBS = int(os.environ.get("MAX_ACTIVE_JOBS", "2"))
 ACTIVE_WINDOW = timedelta(minutes=16)
 WORKER_INSTANCE_ID = os.environ.get("WORKER_INSTANCE_ID")   # EC2 stack only: the page turns the reader on/off
+QUEUE_URL = os.environ.get("QUEUE_URL")                     # EC2 stack only: the queue the worker reads
+# health checks must fit the 20 s API timeout even when one service hangs
+FAST = Config(connect_timeout=2, read_timeout=4, retries={"max_attempts": 1})
+WORKER_GRACE = timedelta(seconds=90)    # boot + worker container start before a quiet queue is a problem
+QWEN_CACHE = timedelta(minutes=5)       # one 1-token Qwen call per 5 min, not one per page check
+_qwen = {"at": None, "ok": None}
 
 _s3 = None
 
@@ -68,11 +77,60 @@ def active_jobs():
     return sum(1 for j in ids if not result_exists(j))
 
 
-def worker(action=None):
-    """GET /worker: state of the EC2 reader; POST /worker/start|stop turns it on/off. 404 on the Lambda stack."""
+def qwen_ok():
+    now = datetime.now(timezone.utc)
+    if _qwen["at"] is None or now - _qwen["at"] > QWEN_CACHE:
+        try:
+            boto3.client("bedrock-runtime", region_name=os.environ.get("BEDROCK_REGION"), config=FAST).converse(
+                modelId=os.environ.get("QWEN_MODEL_ID", ""), messages=[{"role": "user", "content": [{"text": "ok"}]}],
+                inferenceConfig={"maxTokens": 1})
+            _qwen["ok"] = True
+        except Exception:
+            _qwen["ok"] = False
+        _qwen["at"] = now
+    return _qwen["ok"]
+
+
+def health(job_id, inst):
+    """Per-service status of one waiting bill: "ok", "starting", or the problem in plain words."""
+    state = inst["State"]["Name"]
+    booting = state == "pending" or (state == "running" and
+                                     datetime.now(timezone.utc) - inst["LaunchTime"] < WORKER_GRACE)
+    s = {"api": "ok",
+         "ec2": "ok" if state == "running" else "starting" if state == "pending" else f"The EC2 reader is {state}"}
+    try:
+        found = s3().list_objects_v2(Bucket=BUCKET, Prefix=f"uploads/{job_id}.").get("Contents")
+        s["storage"] = "ok" if found else "The bill was not found in storage (S3)"
+    except Exception:
+        s["storage"] = "Storage (S3) did not answer"
+    try:
+        a = boto3.client("sqs", config=FAST).get_queue_attributes(
+            QueueUrl=QUEUE_URL, AttributeNames=["ApproximateNumberOfMessages",
+                                                "ApproximateNumberOfMessagesNotVisible"])["Attributes"]
+        waiting, reading = int(a["ApproximateNumberOfMessages"]), int(a["ApproximateNumberOfMessagesNotVisible"])
+        # shortcut: a worker that dies mid-bill keeps its message hidden (960 s), so it looks "reading";
+        # the 16-minute "reader stopped" error covers that case. Add a worker heartbeat if it matters.
+        if reading or result_exists(job_id):
+            s["queue"] = s["worker"] = "ok"
+        elif waiting:
+            s["queue"] = "ok"
+            s["worker"] = ("ok" if state != "running" else "starting" if booting
+                           else "The worker on the EC2 reader is not picking up bills")
+        else:
+            s["queue"] = "The bill never reached the queue (SQS)"
+            s["worker"] = "ok"
+    except Exception:
+        s["queue"] = "The queue (SQS) did not answer"
+    s["qwen"] = "ok" if qwen_ok() else "The Qwen model (Bedrock) did not answer"
+    return s
+
+
+def worker(action=None, job_id=None):
+    """GET /worker: state of the EC2 reader (+ per-service checks for ?job=); POST /worker/start|stop turns it
+    on/off. 404 on the Lambda stack."""
     if not WORKER_INSTANCE_ID or action not in (None, "start", "stop"):
         return response(404, {"error": "Not found"})
-    ec2 = boto3.client("ec2")
+    ec2 = boto3.client("ec2", config=FAST)
     try:
         if action == "start":
             ec2.start_instances(InstanceIds=[WORKER_INSTANCE_ID])
@@ -81,7 +139,11 @@ def worker(action=None):
     except ClientError as e:            # e.g. start while it is still stopping
         return response(409, {"error": e.response["Error"].get("Message", "Try again in a minute")})
     inst = ec2.describe_instances(InstanceIds=[WORKER_INSTANCE_ID])["Reservations"][0]["Instances"][0]
-    return response(200, {"state": inst["State"]["Name"]})
+    out = {"state": inst["State"]["Name"]}
+    if action is None and JOB_ID.fullmatch(job_id or ""):
+        out["services"] = health(job_id, inst)
+        out["problems"] = [v for v in out["services"].values() if v not in ("ok", "starting")]
+    return response(200, out)
 
 
 def create_job(event):
@@ -135,7 +197,7 @@ def handler(event, context=None):
     if route == "GET /jobs/{job_id}":
         return get_job((event.get("pathParameters") or {}).get("job_id"))
     if route == "GET /worker":
-        return worker()
+        return worker(job_id=(event.get("queryStringParameters") or {}).get("job"))
     if route == "POST /worker/{action}":
         return worker((event.get("pathParameters") or {}).get("action"))
     return response(404, {"error": "Not found"})

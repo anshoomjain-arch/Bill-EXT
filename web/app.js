@@ -6,6 +6,8 @@
   const API = (window.BILL_API_URL || "").replace(/\/+$/, "");
   const POLL_MS = window.BILL_POLL_MS || 5000;
   const GIVE_UP_MS = 20 * 60 * 1000;          // reader Lambda timeout is 15 min; the API reports crashes after 16
+  const HEALTH_FIRST_MS = window.BILL_HEALTH_FIRST_MS || 60 * 1000;   // first service check after upload
+  const HEALTH_EVERY_MS = window.BILL_HEALTH_EVERY_MS || 30 * 1000;   // then this often until the result
   const MAX_BYTES = 10 * 1024 * 1024;
   const LABELS = {
     document_type: "Document type", supplier_name: "Supplier", supplier_vat_no: "Supplier tax no.", customer_name: "Customer",
@@ -73,6 +75,7 @@
       };
       tick();
       timer = setInterval(tick, 1000);
+      health.watch(job.job_id);
       const out = await poll(job.job_id);
       if (out.status === "error") throw new Error(`Could not read the bill: ${out.error}`);
       setStatus(`Done in ${out.seconds != null ? Math.round(out.seconds) + " s" : "a moment"}.`);
@@ -81,6 +84,8 @@
     } catch (err) {
       setStatus(err.message || String(err), { error: true });
     } finally {
+      health.stop();
+      $("notice").hidden = true;
       clearInterval(timer);
       fileInput.disabled = false;
       submit.disabled = !fileInput.files[0];
@@ -94,7 +99,7 @@
       body: body ? JSON.stringify(body) : undefined,
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || `Request failed (${r.status})`);
+    if (!r.ok) throw Object.assign(new Error(data.error || `Request failed (${r.status})`), { status: r.status });
     return data;
   }
 
@@ -115,6 +120,64 @@
   $("worker-start").addEventListener("click", () => worker("start"));
   $("worker-stop").addEventListener("click", () => worker("stop"));
   worker();
+
+  // Service checks while a bill is read: 1 min after upload, then every 30 s. Problems open a pop-up; when all is
+  // well only a small notice shows. The Lambda API has no /worker route (404): there only the notice shows.
+  const health = (() => {
+    const dlg = $("health");
+    let timers = [], seen = "", shown = "", dismissed = "", noticed = false;
+    const notice = (text) => { $("notice").textContent = text; $("notice").hidden = false; };
+    const close = () => { if (dlg.open) dlg.close(); };
+    async function check(jobId) {
+      let w;
+      try {
+        w = await call("GET", `/worker?job=${jobId}`);
+      } catch (err) {
+        if (err.status === 404) { stop(); notice("Please wait, the bill is being processed."); }
+        return;                               // a dropped check is not a problem; the next one runs in 30 s
+      }
+      const problems = w.problems || [];
+      const key = problems.join("|");
+      // EC2 off is certain; other problems must show twice in a row (queue counters lag)
+      const ec2Off = w.state === "stopped" || w.state === "stopping";
+      if (!problems.length) {
+        seen = shown = "";
+        close();
+        if (!noticed) {
+          noticed = true;
+          notice("Please wait, the bill is being processed. All services are running.");
+        }
+      } else if ((ec2Off || key === seen) && key !== shown && key !== dismissed) {
+        shown = key;
+        const ul = $("health-problems");
+        ul.textContent = "";
+        problems.forEach((p) => { const li = document.createElement("li"); li.textContent = p; ul.appendChild(li); });
+        $("health-start").hidden = !ec2Off;
+        $("health-start").disabled = w.state !== "stopped";
+        if (!dlg.open) dlg.showModal();
+      }
+      seen = key;
+    }
+    $("health-close").addEventListener("click", () => { dismissed = shown; close(); });
+    $("health-start").addEventListener("click", () => {
+      worker("start");
+      $("health-start").disabled = true;
+      $("health-note").textContent = "Turning on. The bill is read about 1 minute after the reader is running.";
+    });
+    function stop() { timers.forEach(clearTimeout); timers.forEach(clearInterval); timers = []; close(); }
+    function watch(jobId) {
+      stop();
+      seen = shown = dismissed = "";
+      noticed = false;
+      $("notice").hidden = true;
+      $("health-note").textContent = "Your bill is saved and will be read as soon as this is fixed. Keep this page open.";
+      timers.push(setTimeout(() => {
+        check(jobId);
+        timers.push(setInterval(() => check(jobId), HEALTH_EVERY_MS));
+      }, HEALTH_FIRST_MS));
+    }
+    return { watch, stop };
+  })();
 
   async function poll(jobId) {
     const started = Date.now();

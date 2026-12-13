@@ -61,6 +61,9 @@ def process(job_id, data):
         jobs[job_id]["result"] = {"job_id": job_id, "status": "error", "error": str(e)}
 
 
+# GET /worker answer (EC2 stack); tests set it. None: the route 404s like the Lambda stack.
+WORKER = None
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **k):
         super().__init__(*a, directory=str(ROOT / "web"), **k)
@@ -102,6 +105,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(404, {"error": "Not found"})
 
     def do_GET(self):
+        if self.path.startswith("/worker") and WORKER is not None:   # EC2 stack; None = Lambda stack (404)
+            return self.send_json(200, WORKER)
         if self.path.startswith("/jobs/"):
             job = jobs.get(self.path.split("/")[2])
             if not job:

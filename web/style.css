@@ -74,6 +74,11 @@ button.secondary { background: transparent; color: var(--accent); border: 1px so
 
 #status { margin: 14px 0 0; min-height: 1.5em; }
 #status.error { color: var(--review-ink); font-weight: 600; }
+.notice { margin: 10px 0 0; padding: 8px 12px; border-radius: 6px; background: var(--pass-bg); color: var(--pass-ink); }
+#health { max-width: 30rem; border: 1px solid var(--line); border-radius: 10px; padding: 20px 24px; color: var(--ink); }
+#health::backdrop { background: rgb(0 0 0 / .35); }
+#health h2 { margin-top: 0; color: var(--review-ink); }
+#health button + button { margin-left: 8px; }
 .spinner {
   display: inline-block; width: .9em; height: .9em; margin-right: 8px; vertical-align: -1px;
   border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;

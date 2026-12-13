@@ -166,3 +166,59 @@ def test_worker_routes(monkeypatch):
     assert route("POST /worker/{action}", "stop")["statusCode"] == 409   # AWS refusal reported, not a crash
     assert route("POST /worker/{action}", "reboot")["statusCode"] == 404
     assert calls == [("start", ["i-123"]), ("stop", ["i-123"])]
+
+
+@pytest.mark.parametrize("state,booted_s,waiting,reading,uploaded,result,qwen,problems", [
+    ("running", 600, 0, 1, True, False, True, []),                             # being read: all fine
+    ("stopped", 600, 1, 0, True, False, True, ["The EC2 reader is stopped"]),  # bill waits for the reader
+    ("pending", 0, 1, 0, True, False, True, []),                               # turning on: not a problem
+    ("running", 30, 1, 0, True, False, True, []),                              # worker still starting
+    ("running", 600, 1, 0, True, False, True, ["The worker on the EC2 reader is not picking up bills"]),
+    ("running", 600, 0, 0, True, False, True, ["The bill never reached the queue (SQS)"]),
+    ("running", 600, 0, 0, True, True, True, []),                              # just finished
+    ("running", 600, 0, 1, False, False, True, ["The bill was not found in storage (S3)"]),
+    ("running", 600, 0, 1, True, False, False, ["The Qwen model (Bedrock) did not answer"]),
+])
+def test_worker_health(monkeypatch, fake, state, booted_s, waiting, reading, uploaded, result, qwen, problems):
+    job = "a" * 32
+    if uploaded:
+        fake.objects["bills-bucket", f"uploads/{job}.pdf"] = b"%PDF"
+    if result:
+        fake.objects["bills-bucket", f"results/{job}.json"] = b"{}"
+
+    class Fake:
+        def describe_instances(self, InstanceIds):
+            return {"Reservations": [{"Instances": [{"State": {"Name": state},
+                                                     "LaunchTime": NOW - timedelta(seconds=booted_s)}]}]}
+
+        def get_queue_attributes(self, QueueUrl, AttributeNames):
+            return {"Attributes": {"ApproximateNumberOfMessages": str(waiting),
+                                   "ApproximateNumberOfMessagesNotVisible": str(reading)}}
+
+        def converse(self, **kw):
+            assert kw["inferenceConfig"]["maxTokens"] == 1
+            if not qwen:
+                raise ClientError({"Error": {"Code": "ServiceUnavailable"}}, "Converse")
+
+    monkeypatch.setattr(api.boto3, "client", lambda name, **kw: Fake())
+    monkeypatch.setattr(api, "WORKER_INSTANCE_ID", "i-123")
+    monkeypatch.setattr(api, "_qwen", {"at": None, "ok": None})
+    monkeypatch.setattr(api, "datetime", type("D", (), {"now": staticmethod(lambda tz=None: NOW)}))
+    r = api.handler({"routeKey": "GET /worker", "queryStringParameters": {"job": job}})
+    body = json.loads(r["body"])
+    assert r["statusCode"] == 200 and body["state"] == state and body["problems"] == problems
+    assert set(body["services"]) == {"api", "ec2", "storage", "queue", "worker", "qwen"}
+    plain = json.loads(api.handler({"routeKey": "GET /worker"})["body"])
+    assert plain == {"state": state}                                            # panel poll stays light
+
+
+def test_qwen_check_is_cached(monkeypatch):
+    n = []
+
+    class Fake:
+        def converse(self, **kw):
+            n.append(1)
+
+    monkeypatch.setattr(api.boto3, "client", lambda name, **kw: Fake())
+    monkeypatch.setattr(api, "_qwen", {"at": None, "ok": None})
+    assert api.qwen_ok() and api.qwen_ok() and len(n) == 1

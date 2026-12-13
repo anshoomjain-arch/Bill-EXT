@@ -10,6 +10,7 @@ import os
 import sys
 
 import pytest
+from playwright.sync_api import expect
 
 from conftest import ROOT
 
@@ -104,3 +105,29 @@ def test_downloads(page, tmp_path):
         page.click("#download-csv")
     csv = open(d.value.path(), encoding="utf-8-sig").read()
     assert '"Bill details","Supplier","Acme Property Fund"' in csv and '"Other values","Meter no.","M-778"' in csv
+
+
+@pytest.mark.parametrize("worker,popup,notice", [
+    (None, None, "Please wait, the bill is being processed."),                     # Lambda stack: no /worker
+    ({"state": "running", "problems": []}, None, "All services are running."),
+    ({"state": "stopped", "problems": ["The EC2 reader is stopped"]}, "The EC2 reader is stopped", None),
+])
+def test_service_checks_while_reading(page, monkeypatch, worker, popup, notice):
+    monkeypatch.setattr(mock_api, "WORKER", worker)
+    monkeypatch.setattr(mock_api, "PROCESSING_POLLS", 15)                         # ~3 s of "processing"
+    page.add_init_script("window.BILL_HEALTH_FIRST_MS = 100; window.BILL_HEALTH_EVERY_MS = 300;")
+    page.reload()
+    upload(page)
+    if popup:
+        expect(page.locator("#health")).to_be_visible()
+        expect(page.locator("#health-problems")).to_have_text(popup)
+        expect(page.locator("#health-start")).to_be_visible()
+        page.click("#health-close")
+        expect(page.locator("#health")).to_be_hidden()
+        page.wait_for_timeout(700)                                                 # closed stays closed
+        expect(page.locator("#health")).to_be_hidden()
+    else:
+        expect(page.locator("#notice")).to_contain_text(notice)
+        expect(page.locator("#health")).to_be_hidden()
+    expect(page.locator("#status")).to_contain_text("Done", timeout=15000)
+    expect(page.locator("#notice")).to_be_hidden()
