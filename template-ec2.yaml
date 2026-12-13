@@ -79,7 +79,9 @@ Resources:
                   - !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}/uploads/*"
               - Effect: Allow
                 Action: s3:PutObject
-                Resource: !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}/results/*"
+                Resource:
+                  - !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}/results/*"
+                  - !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}/health/*"   # worker heartbeat
               - Effect: Allow
                 Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
                 Resource: !GetAtt JobQueue.Arn
@@ -217,7 +219,9 @@ Resources:
               Resource: !Sub "${JobsBucket.Arn}/uploads/*"
             - Effect: Allow
               Action: s3:GetObject
-              Resource: !Sub "${JobsBucket.Arn}/results/*"
+              Resource:
+                - !Sub "${JobsBucket.Arn}/results/*"
+                - !Sub "${JobsBucket.Arn}/health/*"   # GET /worker?job= reads the worker heartbeat
             - Effect: Allow
               Action: s3:ListBucket
               Resource: !GetAtt JobsBucket.Arn

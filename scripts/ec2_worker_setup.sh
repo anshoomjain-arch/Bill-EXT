@@ -12,7 +12,7 @@ docker rm -f billworker >/dev/null 2>&1 || true
 docker run -d --name billworker --restart unless-stopped --network host \
   -e PYTHONPATH=/var/task -e AWS_REGION=ap-southeast-2 -e BEDROCK_REGION=ap-southeast-2 \
   -e QWEN_MODEL_ID=qwen.qwen3-32b-v1:0 -e MAX_PAGES=4 -e QUEUE_URL=$QUEUE \
-  -e KNOWN_CUSTOMERS_PARAM=/bill-ocr-ec2/known-customers \
+  -e KNOWN_CUSTOMERS_PARAM=/bill-ocr-ec2/known-customers -e HEARTBEAT_BUCKET=bill-ocr-ec2-bills-${R%%.*} \
   -v /opt/billworker:/w --entrypoint python $IMG /w/worker.py >/dev/null
 for i in $(seq 1 30); do docker logs billworker 2>&1 | grep -q "worker ready" && break; sleep 2; done
 docker ps --filter name=billworker --format '{{.Names}} {{.Status}}'; docker logs billworker 2>&1 | tail -3

@@ -39,6 +39,8 @@ QUEUE_URL = os.environ.get("QUEUE_URL")                     # EC2 stack only: th
 FAST = Config(connect_timeout=2, read_timeout=4, retries={"max_attempts": 1})
 WORKER_GRACE = timedelta(seconds=90)    # boot + worker container start before a quiet queue is a problem
 QWEN_CACHE = timedelta(minutes=5)       # one 1-token Qwen call per 5 min, not one per page check
+BEAT_STALE = timedelta(seconds=90)      # worker writes health/worker.json every 30 s
+STUCK_AFTER = timedelta(seconds=960)    # one bill's budget is 900 s; longer means the worker hangs
 _qwen = {"at": None, "ok": None}
 
 _s3 = None
@@ -91,6 +93,16 @@ def qwen_ok():
     return _qwen["ok"]
 
 
+def heartbeat():
+    """The EC2 worker's health/worker.json: {"at", "job", "since"}, or None if missing/unreadable."""
+    try:
+        hb = json.loads(s3().get_object(Bucket=BUCKET, Key="health/worker.json")["Body"].read())
+        return {**hb, "at": datetime.fromisoformat(hb["at"]),
+                "since": hb.get("since") and datetime.fromisoformat(hb["since"])}
+    except Exception:
+        return None
+
+
 def health(job_id, inst):
     """Per-service status of one waiting bill: "ok", "starting", or the problem in plain words."""
     state = inst["State"]["Name"]
@@ -103,15 +115,27 @@ def health(job_id, inst):
         s["storage"] = "ok" if found else "The bill was not found in storage (S3)"
     except Exception:
         s["storage"] = "Storage (S3) did not answer"
+    now = datetime.now(timezone.utc)
+    hb = heartbeat()
+    alive = hb is not None and now - hb["at"] < BEAT_STALE
+    current = hb["job"] if alive else None       # the bill the worker says it is reading
     try:
         a = boto3.client("sqs", config=FAST).get_queue_attributes(
             QueueUrl=QUEUE_URL, AttributeNames=["ApproximateNumberOfMessages",
                                                 "ApproximateNumberOfMessagesNotVisible"])["Attributes"]
         waiting, reading = int(a["ApproximateNumberOfMessages"]), int(a["ApproximateNumberOfMessagesNotVisible"])
-        # shortcut: a worker that dies mid-bill keeps its message hidden (960 s), so it looks "reading";
-        # the 16-minute "reader stopped" error covers that case. Add a worker heartbeat if it matters.
-        if reading or result_exists(job_id):
+        if result_exists(job_id):
             s["queue"] = s["worker"] = "ok"
+        elif reading:
+            s["queue"] = "ok"
+            # one bill at a time: a message in flight that the worker is not reading was dropped by a crash
+            dropped = reading - (1 if current else 0)
+            if current == job_id and hb["since"] and now - hb["since"] > STUCK_AFTER:
+                s["worker"] = "The worker is stuck on this bill. Please upload it again"
+            elif dropped > 0 and current != job_id and alive:
+                s["worker"] = "The worker crashed while reading a bill. Please upload it again"
+            else:
+                s["worker"] = "ok"
         elif waiting:
             s["queue"] = "ok"
             s["worker"] = ("ok" if state != "running" else "starting" if booting
@@ -121,6 +145,9 @@ def health(job_id, inst):
             s["worker"] = "ok"
     except Exception:
         s["queue"] = "The queue (SQS) did not answer"
+        s.setdefault("worker", "ok")
+    if state == "running" and not booting and not alive:
+        s["worker"] = "The worker on the EC2 reader is not running"
     s["qwen"] = "ok" if qwen_ok() else "The Qwen model (Bedrock) did not answer"
     return s
 

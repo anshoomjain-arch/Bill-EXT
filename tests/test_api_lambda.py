@@ -168,23 +168,43 @@ def test_worker_routes(monkeypatch):
     assert calls == [("start", ["i-123"]), ("stop", ["i-123"])]
 
 
-@pytest.mark.parametrize("state,booted_s,waiting,reading,uploaded,result,qwen,problems", [
-    ("running", 600, 0, 1, True, False, True, []),                             # being read: all fine
-    ("stopped", 600, 1, 0, True, False, True, ["The EC2 reader is stopped"]),  # bill waits for the reader
-    ("pending", 0, 1, 0, True, False, True, []),                               # turning on: not a problem
-    ("running", 30, 1, 0, True, False, True, []),                              # worker still starting
-    ("running", 600, 1, 0, True, False, True, ["The worker on the EC2 reader is not picking up bills"]),
-    ("running", 600, 0, 0, True, False, True, ["The bill never reached the queue (SQS)"]),
-    ("running", 600, 0, 0, True, True, True, []),                              # just finished
-    ("running", 600, 0, 1, False, False, True, ["The bill was not found in storage (S3)"]),
-    ("running", 600, 0, 1, True, False, False, ["The Qwen model (Bedrock) did not answer"]),
+JOB = "a" * 32
+OTHER = "b" * 32
+IDLE = (10, None, None)          # heartbeat: seconds old, bill being read, reading it for how many seconds
+
+
+@pytest.mark.parametrize("state,booted_s,waiting,reading,uploaded,result,qwen,hb,problems", [
+    ("running", 600, 0, 1, True, False, True, (10, JOB, 30), []),                 # being read: all fine
+    ("stopped", 600, 1, 0, True, False, True, None, ["The EC2 reader is stopped"]),
+    ("pending", 0, 1, 0, True, False, True, None, []),                           # turning on: not a problem
+    ("running", 30, 1, 0, True, False, True, None, []),                          # worker still starting
+    ("running", 600, 1, 0, True, False, True, IDLE, ["The worker on the EC2 reader is not picking up bills"]),
+    ("running", 600, 0, 0, True, False, True, IDLE, ["The bill never reached the queue (SQS)"]),
+    ("running", 600, 0, 0, True, True, True, IDLE, []),                          # just finished
+    ("running", 600, 0, 1, False, False, True, (10, JOB, 30), ["The bill was not found in storage (S3)"]),
+    ("running", 600, 0, 1, True, False, False, (10, JOB, 30), ["The Qwen model (Bedrock) did not answer"]),
+    # heartbeat rules
+    ("running", 600, 0, 1, True, False, True, None, ["The worker on the EC2 reader is not running"]),
+    ("running", 600, 0, 1, True, False, True, (200, JOB, 30), ["The worker on the EC2 reader is not running"]),
+    ("running", 600, 0, 1, True, False, True, IDLE,                               # crashed, restarted idle
+     ["The worker crashed while reading a bill. Please upload it again"]),
+    ("running", 600, 0, 2, True, False, True, (10, OTHER, 30),                    # crashed on this, reads next
+     ["The worker crashed while reading a bill. Please upload it again"]),
+    ("running", 600, 0, 2, True, False, True, (10, JOB, 30), []),                 # older drop, this one fine
+    ("running", 600, 1, 1, True, False, True, (10, OTHER, 30), []),               # waits behind another bill
+    ("running", 600, 0, 1, True, False, True, (10, JOB, 1000),
+     ["The worker is stuck on this bill. Please upload it again"]),
 ])
-def test_worker_health(monkeypatch, fake, state, booted_s, waiting, reading, uploaded, result, qwen, problems):
-    job = "a" * 32
+def test_worker_health(monkeypatch, fake, state, booted_s, waiting, reading, uploaded, result, qwen, hb, problems):
     if uploaded:
-        fake.objects["bills-bucket", f"uploads/{job}.pdf"] = b"%PDF"
+        fake.objects["bills-bucket", f"uploads/{JOB}.pdf"] = b"%PDF"
     if result:
-        fake.objects["bills-bucket", f"results/{job}.json"] = b"{}"
+        fake.objects["bills-bucket", f"results/{JOB}.json"] = b"{}"
+    if hb:
+        age, job, busy_s = hb
+        fake.objects["bills-bucket", "health/worker.json"] = json.dumps({
+            "at": (NOW - timedelta(seconds=age)).isoformat(), "job": job,
+            "since": job and (NOW - timedelta(seconds=busy_s)).isoformat()}).encode()
 
     class Fake:
         def describe_instances(self, InstanceIds):
@@ -203,8 +223,7 @@ def test_worker_health(monkeypatch, fake, state, booted_s, waiting, reading, upl
     monkeypatch.setattr(api.boto3, "client", lambda name, **kw: Fake())
     monkeypatch.setattr(api, "WORKER_INSTANCE_ID", "i-123")
     monkeypatch.setattr(api, "_qwen", {"at": None, "ok": None})
-    monkeypatch.setattr(api, "datetime", type("D", (), {"now": staticmethod(lambda tz=None: NOW)}))
-    r = api.handler({"routeKey": "GET /worker", "queryStringParameters": {"job": job}})
+    r = api.handler({"routeKey": "GET /worker", "queryStringParameters": {"job": JOB}})
     body = json.loads(r["body"])
     assert r["statusCode"] == 200 and body["state"] == state and body["problems"] == problems
     assert set(body["services"]) == {"api", "ec2", "storage", "queue", "worker", "qwen"}
