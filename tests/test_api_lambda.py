@@ -194,6 +194,7 @@ IDLE = (10, None, None)          # heartbeat: seconds old, bill being read, read
     ("running", 600, 1, 1, True, False, True, (10, OTHER, 30), []),               # waits behind another bill
     ("running", 600, 0, 1, True, False, True, (10, JOB, 1000),
      ["The worker is stuck on this bill. Please upload it again"]),
+    ("running", 600, 0, 0, True, False, True, (10, JOB, 5), []),                  # counters lag: heartbeat wins
 ])
 def test_worker_health(monkeypatch, fake, state, booted_s, waiting, reading, uploaded, result, qwen, hb, problems):
     if uploaded:

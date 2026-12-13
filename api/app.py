@@ -126,13 +126,15 @@ def health(job_id, inst):
         waiting, reading = int(a["ApproximateNumberOfMessages"]), int(a["ApproximateNumberOfMessagesNotVisible"])
         if result_exists(job_id):
             s["queue"] = s["worker"] = "ok"
+        elif current == job_id:     # the heartbeat names this bill: exact, while the SQS counters lag up to ~1 min
+            s["queue"] = "ok"
+            s["worker"] = ("The worker is stuck on this bill. Please upload it again"
+                           if hb["since"] and now - hb["since"] > STUCK_AFTER else "ok")
         elif reading:
             s["queue"] = "ok"
             # one bill at a time: a message in flight that the worker is not reading was dropped by a crash
             dropped = reading - (1 if current else 0)
-            if current == job_id and hb["since"] and now - hb["since"] > STUCK_AFTER:
-                s["worker"] = "The worker is stuck on this bill. Please upload it again"
-            elif dropped > 0 and current != job_id and alive:
+            if dropped > 0 and alive:
                 s["worker"] = "The worker crashed while reading a bill. Please upload it again"
             else:
                 s["worker"] = "ok"
