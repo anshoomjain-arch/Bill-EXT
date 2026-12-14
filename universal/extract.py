@@ -1,10 +1,11 @@
 """
-Universal bill extraction: any-format supplier bill (PDF) -> header fields, line items, extras, checks.
+Universal bill extraction: any-format supplier bill (PDF) -> header fields, taxes, line items, extras, checks.
 
-Moved out of experiments/phase0/phase0.py, where this exact code scored 240/240 header fields and
-57/57 line items (PaddleOCR at 200 dpi, OCR given as lines with x/y, RULES_V2, company config).
-Shared by that experiment and the Lambda in container/universal/app.py.
+Moved out of experiments/phase0/phase0.py, where it is scored on the sample bills (PaddleOCR at 200 dpi,
+OCR given as lines with x/y, RULES_V2, company config). Shared by that experiment and the bill reader
+(container/universal/app.py), which the EC2 worker runs.
 """
+import json
 import re
 import time
 
@@ -91,9 +92,75 @@ def ocr_onnx(img, det_max_side=1280):
     return {"rows": rows, "width": img.width}
 
 
+# OCR boxes -> text lines (moved from pipeline 2)
+def ocr_lines(rows, ytol=6):
+    """
+    Group OCR boxes into visual lines: '[y=458] (x=6-128) Green Energy Charges | (x=232-252) 0.00 | ...'.
+    Both edges are given because amounts are right-aligned: columns line up by the right edge.
+    """
+    boxes = sorted((r for r in rows if r["text"].strip()), key=lambda r: ((r["y1"] + r["y2"]) / 2, r["x1"]))
+    lines, cur, cur_y = [], [], None
+    for b in boxes:
+        cy = (b["y1"] + b["y2"]) / 2
+        if cur and abs(cy - cur_y) > ytol:
+            lines.append((cur_y, cur))
+            cur = []
+        if not cur:
+            cur_y = cy
+        cur.append(b)
+    if cur:
+        lines.append((cur_y, cur))
+    return "\n".join(f"[y={round(y)}] " + " | ".join(f"(x={b['x1']}-{b['x2']}) {b['text'].strip()}"
+                                                      for b in sorted(items, key=lambda b: b["x1"]))
+                     for y, items in lines)
+
+
+NUMBER = re.compile(r"-?[\d,]+(\.\d+)?")
+
+
+def ocr_layout(rows, px_per_char=4, ytol=6):
+    """
+    Render the OCR boxes as layout-preserving plain text (like `pdftotext -layout`): each visual line
+    becomes one text line, and each piece is placed at the character column of its pixel position.
+    Numbers are right-aligned at their right edge, text left-aligned at its left edge, so table
+    columns line up vertically and an empty cell shows up as blank space.
+    """
+    boxes = sorted((r for r in rows if r["text"].strip()), key=lambda r: ((r["y1"] + r["y2"]) / 2, r["x1"]))
+    lines, cur, cur_y = [], [], None
+    for b in boxes:
+        cy = (b["y1"] + b["y2"]) / 2
+        if cur and abs(cy - cur_y) > ytol:
+            lines.append(cur)
+            cur = []
+        if not cur:
+            cur_y = cy
+        cur.append(b)
+    if cur:
+        lines.append(cur)
+
+    out = []
+    for items in lines:
+        line = ""
+        for b in sorted(items, key=lambda b: b["x1"]):
+            t = b["text"].strip()
+            col = round(b["x2"] / px_per_char) - len(t) if NUMBER.fullmatch(t) else round(b["x1"] / px_per_char)
+            col = max(col, len(line) + 1 if line else 0)      # never overwrite the previous piece
+            line = line.ljust(col) + t
+        out.append(line.rstrip())
+    return "\n".join(out)
+
+
+def parse_json(text):
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("The model did not return a JSON object")
+    return json.loads(text[start:end + 1])
+
+
 def bill_text(ocr_pages):
     """OCR pages -> one text: each page as lines with x/y positions (the best Phase 0 format)."""
-    from pipeline2.qwen_extract import ocr_lines
     parts = []
     for i, pg in enumerate(ocr_pages, 1):
         ppc = max(4, round(pg["width"] / 150))               # ~150 character columns per page width
@@ -193,7 +260,6 @@ RULES_V2 = """Rules:
 
 
 def call_qwen(prompt, client, model_id=MODEL_ID):
-    from pipeline2.qwen_extract import parse_json
     t = time.time()
     r = client.converse(modelId=model_id, system=[{"text": SYSTEM}],
                         messages=[{"role": "user", "content": [{"text": prompt}]}],

@@ -1,7 +1,6 @@
 # Build context for container/universal/Dockerfile (ONNX). Dockerfile.paddle also needs !models/ and !requirements.txt.
 *
 !billocr/
-!pipeline2/
 !universal/
 !container/universal/app.py
 !container/universal/build_check.py

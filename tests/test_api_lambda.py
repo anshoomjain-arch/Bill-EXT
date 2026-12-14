@@ -1,4 +1,4 @@
-"""API Lambda with a fake S3 for results and real (offline) presigning with dummy credentials."""
+"""API (EC2 pipeline) with a fake S3 for results and real (offline) presigning with dummy credentials."""
 import importlib.util
 import json
 
@@ -60,18 +60,18 @@ def call(route, body=None, job_id=None):
 
 
 def test_create_job_returns_presigned_post(fake):
-    code, body = call("POST /jobs", {"content_type": "image/png"})
+    code, body = call("POST /jobs", {"content_type": "application/pdf"})
     assert code == 201
     job_id, up = body["job_id"], body["upload"]
     assert api.JOB_ID.fullmatch(job_id)
     assert up["url"].startswith("https://bills-bucket.s3.amazonaws.com")
-    assert up["fields"]["key"] == f"uploads/{job_id}.png"
-    assert up["fields"]["Content-Type"] == "image/png"
+    assert up["fields"]["key"] == f"uploads/{job_id}.pdf"
+    assert up["fields"]["Content-Type"] == "application/pdf"
     policy = json.loads(__import__("base64").b64decode(up["fields"]["policy"]))
     assert ["content-length-range", 1, 10 * 1024 * 1024] in policy["conditions"]
 
 
-@pytest.mark.parametrize("body", [{"content_type": "application/pdf"}, {}, None])
+@pytest.mark.parametrize("body", [{"content_type": "image/png"}, {}, None])
 def test_create_job_rejects_other_types(fake, body):
     assert call("POST /jobs", body)[0] == 400
 
@@ -97,18 +97,18 @@ def test_get_job_rejects_bad_ids(fake, jid):
 
 def test_busy_when_two_jobs_running(fake):
     for j in ("a" * 32, "b" * 32):
-        fake.objects["bills-bucket", f"uploads/{j}.png"] = b"x"
-    code, body = call("POST /jobs", {"content_type": "image/png"})
+        fake.objects["bills-bucket", f"uploads/{j}.pdf"] = b"x"
+    code, body = call("POST /jobs", {"content_type": "application/pdf"})
     assert code == 429 and "try again" in body["error"]
 
 
 def test_finished_and_old_uploads_do_not_count(fake):
-    fake.objects["bills-bucket", f"uploads/{'a' * 32}.png"] = b"x"            # running
-    fake.objects["bills-bucket", f"uploads/{'b' * 32}.png"] = b"x"            # finished
+    fake.objects["bills-bucket", f"uploads/{'a' * 32}.pdf"] = b"x"            # running
+    fake.objects["bills-bucket", f"uploads/{'b' * 32}.pdf"] = b"x"            # finished
     fake.objects["bills-bucket", f"results/{'b' * 32}.json"] = b"{}"
-    fake.objects["bills-bucket", f"uploads/{'c' * 32}.png"] = b"x"            # older than 16 min
-    fake.modified = {f"uploads/{'c' * 32}.png": NOW - timedelta(minutes=30)}
-    assert call("POST /jobs", {"content_type": "image/png"})[0] == 201
+    fake.objects["bills-bucket", f"uploads/{'c' * 32}.pdf"] = b"x"            # older than 16 min
+    fake.modified = {f"uploads/{'c' * 32}.pdf": NOW - timedelta(minutes=30)}
+    assert call("POST /jobs", {"content_type": "application/pdf"})[0] == 201
 
 
 def test_unknown_route(fake):
@@ -120,14 +120,11 @@ def test_upload_url_is_regional(monkeypatch):
     for k, v in (("AWS_REGION", "ap-southeast-2"), ("AWS_ACCESS_KEY_ID", "AKIAFAKE"), ("AWS_SECRET_ACCESS_KEY", "fake")):
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(api, "_s3", None)
-    url = api.s3().generate_presigned_post("bills-bucket", "uploads/x.png")["url"]
+    url = api.s3().generate_presigned_post("bills-bucket", "uploads/x.pdf")["url"]
     assert url == "https://bills-bucket.s3.ap-southeast-2.amazonaws.com/"
 
 
-def test_pdf_stack_accepts_only_pdf(fake, monkeypatch):
-    monkeypatch.setattr(api, "TYPES", {"application/pdf": "pdf"})
-    code, body = call("POST /jobs", {"content_type": "application/pdf"})
-    assert code == 201 and body["upload"]["fields"]["key"].endswith(".pdf")
+def test_only_pdf_accepted(fake):
     code, body = call("POST /jobs", {"content_type": "image/png"})
     assert code == 400 and body["error"] == "Only PDF files are accepted"
 
@@ -159,7 +156,7 @@ def test_worker_routes(monkeypatch):
     monkeypatch.setattr(api.boto3, "client", lambda name, **kw: FakeEc2())
     route = lambda key, action=None: api.handler({"routeKey": key, "pathParameters": {"action": action}})
     monkeypatch.setattr(api, "WORKER_INSTANCE_ID", None)
-    assert route("GET /worker")["statusCode"] == 404                     # Lambda stack: no panel
+    assert route("GET /worker")["statusCode"] == 404                     # no instance configured
     monkeypatch.setattr(api, "WORKER_INSTANCE_ID", "i-123")
     r = route("POST /worker/{action}", "start")
     assert r["statusCode"] == 200 and json.loads(r["body"]) == {"state": "pending"}

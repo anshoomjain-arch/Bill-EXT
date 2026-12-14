@@ -5,7 +5,7 @@
 
   const API = (window.BILL_API_URL || "").replace(/\/+$/, "");
   const POLL_MS = window.BILL_POLL_MS || 5000;
-  const GIVE_UP_MS = 20 * 60 * 1000;          // reader Lambda timeout is 15 min; the API reports crashes after 16
+  const GIVE_UP_MS = 20 * 60 * 1000;          // a bill gets 15 min; the API reports a stopped reader after 16
   const HEALTH_FIRST_MS = window.BILL_HEALTH_FIRST_MS || 60 * 1000;   // first service check after upload
   const HEALTH_EVERY_MS = window.BILL_HEALTH_EVERY_MS || 30 * 1000;   // then this often until the result
   const MAX_BYTES = 10 * 1024 * 1024;
@@ -103,7 +103,7 @@
     return data;
   }
 
-  // EC2 reader on/off panel. The Lambda API has no /worker route, so there the panel stays hidden.
+  // EC2 reader on/off panel (hidden until the API answers).
   async function worker(action) {
     try {
       const w = await call(action ? "POST" : "GET", action ? "/worker/" + action : "/worker");
@@ -122,7 +122,7 @@
   worker();
 
   // Service checks while a bill is read: 1 min after upload, then every 30 s. Problems open a pop-up; when all is
-  // well only a small notice shows. The Lambda API has no /worker route (404): there only the notice shows.
+  // well only a small notice shows.
   const health = (() => {
     const dlg = $("health");
     let timers = [], seen = "", shown = "", dismissed = "", noticed = false;
@@ -133,7 +133,6 @@
       try {
         w = await call("GET", `/worker?job=${jobId}`);
       } catch (err) {
-        if (err.status === 404) { stop(); notice("Please wait, the bill is being processed."); }
         return;                               // a dropped check is not a problem; the next one runs in 30 s
       }
       const problems = w.problems || [];

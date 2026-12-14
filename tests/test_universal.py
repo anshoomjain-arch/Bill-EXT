@@ -103,12 +103,11 @@ def test_unusable_model_reply_is_an_error(stubbed):
         uapp.process(b"%PDF-1.7")
 
 
-def test_handler_writes_result_and_error(stubbed, monkeypatch):
+def test_handle_upload_writes_result_and_error(stubbed, monkeypatch):
     s3 = FakeS3({("b", "uploads/j1.pdf"): b"%PDF-1.7", ("b", "uploads/j2.pdf"): b"not a pdf"})
     monkeypatch.setattr(uapp, "_s3", s3)
-    ev = lambda k: {"Records": [{"s3": {"bucket": {"name": "b"}, "object": {"key": k}}}]}
-    uapp.handler(ev("uploads/j1.pdf"), Ctx(900_000))
-    uapp.handler(ev("uploads/j2.pdf"), Ctx(900_000))
+    uapp.handle_upload("b", "uploads/j1.pdf", Ctx(900_000))
+    uapp.handle_upload("b", "uploads/j2.pdf", Ctx(900_000))
     ok = json.loads(s3.objects["b", "results/j1.json"])
     bad = json.loads(s3.objects["b", "results/j2.json"])
     assert ok["status"] == "done" and ok["result"]["header"]["total_due"] == "1,230.00"

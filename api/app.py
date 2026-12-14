@@ -1,14 +1,13 @@
 """
-API Lambda (zip, behind API Gateway HTTP API).
+API Lambda (zip, behind API Gateway HTTP API) of the EC2 pipeline (template-ec2.yaml).
 
-POST /jobs              {"content_type": "image/png" | "image/jpeg" | "application/pdf" (ACCEPT_TYPES)}
+POST /jobs              {"content_type": "application/pdf"}
     -> 201 {"job_id": ..., "upload": {"url": ..., "fields": {...}}}
        The browser uploads the bill straight to S3 with that presigned POST form
-       (max 10 MB, enforced by S3). The upload triggers the OCR Lambda.
+       (max 10 MB, enforced by S3). S3 queues it (SQS) for the EC2 worker.
 GET  /jobs/{job_id}
-    -> 200 {"job_id": ..., "status": "processing"}         until the OCR Lambda finishes
+    -> 200 {"job_id": ..., "status": "processing"}         until the EC2 worker finishes
     -> 200 contents of results/<job_id>.json                status "done" or "error"
-EC2 stack only (404 elsewhere):
 GET  /worker[?job=<job_id>]  -> 200 {"state": ...}; with job also {"services": {...}, "problems": [...]}
 POST /worker/start|stop      -> 200 {"state": ...}
 """
@@ -25,16 +24,13 @@ from botocore.exceptions import ClientError
 BUCKET = os.environ.get("BUCKET", "")
 MAX_BYTES = 10 * 1024 * 1024
 UPLOAD_TTL = 600   # seconds the upload form stays valid
-ALL_TYPES = {"image/png": "png", "image/jpeg": "jpg", "application/pdf": "pdf"}
-# per stack: pipelines 1/2 read images, the universal pipeline reads PDFs only
-TYPES = {t: ALL_TYPES[t] for t in os.environ.get("ACCEPT_TYPES", "image/png,image/jpeg").split(",")}
+TYPES = {"application/pdf": "pdf"}
 JOB_ID = re.compile(r"[0-9a-f]{32}")
-# Cost / shared-account guard: the account's Lambda concurrency (10) can't be reserved per function,
-# so new jobs are refused while this many bills are still being read (OCR runs up to 15 min).
+# The EC2 worker reads one bill at a time (up to 15 min each): new jobs are refused while this many are unread.
 MAX_ACTIVE_JOBS = int(os.environ.get("MAX_ACTIVE_JOBS", "2"))
 ACTIVE_WINDOW = timedelta(minutes=16)
-WORKER_INSTANCE_ID = os.environ.get("WORKER_INSTANCE_ID")   # EC2 stack only: the page turns the reader on/off
-QUEUE_URL = os.environ.get("QUEUE_URL")                     # EC2 stack only: the queue the worker reads
+WORKER_INSTANCE_ID = os.environ.get("WORKER_INSTANCE_ID")   # the EC2 reader the page turns on/off
+QUEUE_URL = os.environ.get("QUEUE_URL")                     # the queue the worker reads
 # health checks must fit the 20 s API timeout even when one service hangs
 FAST = Config(connect_timeout=2, read_timeout=4, retries={"max_attempts": 1})
 WORKER_GRACE = timedelta(seconds=90)    # boot + worker container start before a quiet queue is a problem
@@ -156,7 +152,7 @@ def health(job_id, inst):
 
 def worker(action=None, job_id=None):
     """GET /worker: state of the EC2 reader (+ per-service checks for ?job=); POST /worker/start|stop turns it
-    on/off. 404 on the Lambda stack."""
+    on/off."""
     if not WORKER_INSTANCE_ID or action not in (None, "start", "stop"):
         return response(404, {"error": "Not found"})
     ec2 = boto3.client("ec2", config=FAST)
@@ -182,8 +178,7 @@ def create_job(event):
         return response(400, {"error": "Body must be JSON"})
     content_type = body.get("content_type")
     if content_type not in TYPES:
-        names = {"image/png": "PNG", "image/jpeg": "JPEG", "application/pdf": "PDF"}
-        return response(400, {"error": "Only " + " or ".join(names[t] for t in TYPES) + " files are accepted"})
+        return response(400, {"error": "Only PDF files are accepted"})
     if active_jobs() >= MAX_ACTIVE_JOBS:
         return response(429, {"error": f"{MAX_ACTIVE_JOBS} bills are already being read. "
                                        "Please try again in a few minutes."})

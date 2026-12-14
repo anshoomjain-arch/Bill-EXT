@@ -1,5 +1,5 @@
 """
-Local stand-in for the universal pipeline (API Gateway + S3 + reader Lambda), to try the web UI without AWS.
+Local stand-in for the EC2 pipeline (API + S3 + queue + EC2 worker), to try the web UI without AWS.
 
     python scripts/mock_api.py            # instant canned result (made-up bill)
     python scripts/mock_api.py --real     # real PaddleOCR + real Qwen3 32B on Bedrock (container/universal/app.py)
@@ -53,7 +53,7 @@ def process(job_id, data):
             spec.loader.exec_module(mod)
             result = mod.process(data)
         else:
-            if not data.startswith(b"%PDF"):          # same check as the real Lambda
+            if not data.startswith(b"%PDF"):          # same check as the real reader
                 raise ValueError("Only PDF bills are accepted")
             result = CANNED
         jobs[job_id]["result"] = {"job_id": job_id, "status": "done", "result": result, "seconds": 1.0}
@@ -61,7 +61,7 @@ def process(job_id, data):
         jobs[job_id]["result"] = {"job_id": job_id, "status": "error", "error": str(e)}
 
 
-# GET /worker answer (EC2 stack); tests set it. None: the route 404s like the Lambda stack.
+# GET /worker answer; tests set it. None: the route 404s (panel hidden, checks skipped).
 WORKER = None
 
 class Handler(SimpleHTTPRequestHandler):
@@ -105,7 +105,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(404, {"error": "Not found"})
 
     def do_GET(self):
-        if self.path.startswith("/worker") and WORKER is not None:   # EC2 stack; None = Lambda stack (404)
+        if self.path.startswith("/worker") and WORKER is not None:
             return self.send_json(200, WORKER)
         if self.path.startswith("/jobs/"):
             job = jobs.get(self.path.split("/")[2])

@@ -108,7 +108,6 @@ def test_downloads(page, tmp_path):
 
 
 @pytest.mark.parametrize("worker,popup,notice", [
-    (None, None, "Please wait, the bill is being processed."),                     # Lambda stack: no /worker
     ({"state": "running", "problems": []}, None, "All services are running."),
     ({"state": "stopped", "problems": ["The EC2 reader is stopped"]}, "The EC2 reader is stopped", None),
 ])

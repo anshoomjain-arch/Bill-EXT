@@ -6,7 +6,6 @@ FROM 182243447281.dkr.ecr.ap-southeast-2.amazonaws.com/billocrdemo-bench@sha256:
 
 WORKDIR /var/task
 COPY billocr/ billocr/
-COPY pipeline2/ pipeline2/
 COPY universal/ universal/
 COPY container/universal/app.py .
 

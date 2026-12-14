@@ -13,11 +13,9 @@ WORKDIR /var/task
 
 RUN pip install --no-cache-dir rapidocr==3.10.1 onnxruntime==1.32.0 opencv-python-headless==5.1.0.95 \
         numpy==2.4.6 pillow==13.0.0 pyclipper==1.4.0 shapely==2.2.0 omegaconf==2.4.0 PyYAML==6.0.4 \
-        pypdfium2==5.14.0 boto3==1.40.40 awslambdaric==4.1.0
+        pypdfium2==5.14.0 boto3==1.40.40
 
 # only the code the handler imports: never experiments/ (its out/ folder holds real bill OCR text)
-COPY billocr/__init__.py billocr/extract.py billocr/
-COPY pipeline2/ pipeline2/
 COPY universal/ universal/
 COPY container/universal/app.py .
 
@@ -28,5 +26,5 @@ ENV HOME=/tmp PYTHONUNBUFFERED=1
 COPY container/universal/build_check.py .
 RUN python build_check.py && rm build_check.py
 
-ENTRYPOINT ["python", "-m", "awslambdaric"]
-CMD ["app.handler"]
+# Run by the EC2 worker: docker run --entrypoint python <image> /w/worker.py (scripts/ec2_worker_setup.sh)
+ENTRYPOINT ["python"]

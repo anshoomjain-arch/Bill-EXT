@@ -105,7 +105,7 @@ EXTRACT_DIR = "extract" if PROMPT == "v1" else f"extract_{PROMPT}"
 def bill_text(opt, data):
     parts = []
     for i, pg in enumerate(data["pages"], 1):
-        from pipeline2.qwen_extract import ocr_layout, ocr_lines
+        from universal.extract import ocr_layout, ocr_lines
         ppc = max(4, round(pg["width"] / 150))               # ~150 character columns per page width
         body = (ocr_lines(pg["rows"], ytol=ppc * 1.5) if opt.endswith("-lines")
                 else ocr_layout(pg["rows"], px_per_char=ppc, ytol=ppc * 1.5))

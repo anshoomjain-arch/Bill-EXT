@@ -1,30 +1,26 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  Bill OCR on EC2, next to the Lambda pipeline (bill-ocr-universal), which it does not change.
-  Same API as the Lambda pipeline (POST /jobs, GET /jobs/{id}, same api/ code) with its own bucket; uploads go
-  to an SQS queue that a worker on one small x86 instance reads (container/ec2/worker.py, same handler and
-  image as the Lambda). Reached only through SSM (no inbound ports). Stop the instance when idle: it bills per
-  second while running, and jobs wait in the queue until it is started again.
+  Bill OCR on EC2. The web page calls the API (api/: POST /jobs, GET /jobs/{id}, GET/POST /worker); uploads go
+  to S3 and an SQS queue that a worker on one small x86 instance reads (container/ec2/worker.py running the
+  bill reader image from billocrdemo-bench). Reached only through SSM (no inbound ports). The page turns the
+  instance on and off: it bills per second while running, and jobs wait in the queue until it is started.
 
 Parameters:
   KnownCustomers:
     Type: String
     NoEcho: true
-    Description: 'Company config, "Name|VAT;Name|VAT" (same value as the Lambda stack, from samconfig.toml)'
+    Description: 'Company config, "Name|VAT;Name|VAT" (from samconfig.toml [ec2]); stored in SSM for the worker'
   AllowedOrigin:
     Type: String
     Default: "*"
   InstanceType:
     Type: String
     Default: m7i-flex.large     # 2 vCPU / 8 GB Sapphire Rapids, free-tier eligible on this account, no CPU credits
-  BillsBucket:
-    Type: String
-    Description: bucket of the Lambda pipeline; the instance only reads its ec2test/ prefix (no Lambda trigger there)
   WorkerImageTag:
     Type: String
-    Default: paddle-universalfunction-aa20e7ab3fce-v1
-    Description: image in billocrdemo-bench the worker runs (the same image as the Lambda function)
+    Default: paddle-generic-ed7535a
+    Description: image in billocrdemo-bench the worker runs (built from container/universal/Dockerfile.paddle-code)
   LatestAmi:
     # Pinned on purpose: "latest AL2023" re-resolves on every deploy, and a new AMI makes CloudFormation
     # replace (terminate) the instance. Change this only when replacing the instance is intended.
@@ -32,7 +28,7 @@ Parameters:
     Default: ami-052592480e545694f
 
 Resources:
-  # Images for the benchmark. No lifecycle rule and kept if the stack is deleted, so tested images stay.
+  # Worker images (and the Paddle base the builds start FROM). No lifecycle rule; kept if the stack is deleted.
   BenchRepo:
     Type: AWS::ECR::Repository
     DeletionPolicy: Retain
@@ -59,13 +55,8 @@ Resources:
               - Effect: Allow
                 Action: ecr:GetAuthorizationToken
                 Resource: "*"
-              - Effect: Allow   # pull from the Lambda repo, pull and push the bench repo
+              - Effect: Allow   # pull the worker image (pushing was only for the deleted benchmark script)
                 Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
-                Resource:
-                  - !Sub "arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/billocrdemo-universal"
-                  - !GetAtt BenchRepo.Arn
-              - Effect: Allow
-                Action: [ecr:InitiateLayerUpload, ecr:UploadLayerPart, ecr:CompleteLayerUpload, ecr:PutImage]
                 Resource: !GetAtt BenchRepo.Arn
               - Effect: Allow
                 Action: bedrock:InvokeModel
@@ -75,7 +66,7 @@ Resources:
               - Effect: Allow
                 Action: s3:GetObject
                 Resource:
-                  - !Sub "arn:aws:s3:::${BillsBucket}/ec2test/*"
+                  - !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}/ec2test/*"   # worker files
                   - !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}/uploads/*"
               - Effect: Allow
                 Action: s3:PutObject
@@ -111,19 +102,20 @@ Resources:
         - DeviceName: /dev/xvda
           Ebs: {VolumeSize: 30, VolumeType: gp3, Encrypted: true}
       UserData:
-        # First boot only: Docker, then the worker (scripts/ec2_worker_setup.sh, copied to ec2test/ by the
-        # deploy). A replaced instance therefore comes back working; the container restarts on every boot.
+        # First boot only: Docker, then the worker (scripts/ec2_worker_setup.sh + container/ec2/worker.py, copied to
+        # the jobs bucket's ec2test/ before deploying). A replaced instance comes back working; the container
+        # restarts on every boot.
         Fn::Base64: !Sub |
           #!/bin/bash
           export AWS_DEFAULT_REGION=${AWS::Region}
           dnf install -y docker
           systemctl enable --now docker
-          aws s3 cp --quiet s3://${BillsBucket}/ec2test/ec2_worker_setup.sh /root/ec2_worker_setup.sh
-          bash /root/ec2_worker_setup.sh ${BillsBucket} ${JobQueue} ${WorkerImageTag}
+          aws s3 cp --quiet s3://${JobsBucket}/ec2test/ec2_worker_setup.sh /root/ec2_worker_setup.sh
+          bash /root/ec2_worker_setup.sh ${JobsBucket} ${JobQueue} ${WorkerImageTag}
       Tags:
         - {Key: Name, Value: bill-ocr-bench}
 
-  # ------------------------------------------------------------------ API pipeline (same shape as the Lambda one)
+  # ------------------------------------------------------------------ API, bucket and queue
   JobsBucket:
     Type: AWS::S3::Bucket
     DependsOn: JobQueuePolicy
@@ -207,7 +199,6 @@ Resources:
       Environment:
         Variables:
           BUCKET: !Ref JobsBucket
-          ACCEPT_TYPES: application/pdf
           WORKER_INSTANCE_ID: !Ref Instance   # the page turns the reader on/off (GET /worker, POST /worker/...)
           QUEUE_URL: !Ref JobQueue            # GET /worker?job=: is the bill waiting or being read
           QWEN_MODEL_ID: qwen.qwen3-32b-v1:0  # GET /worker?job=: 1-token check, cached 5 min

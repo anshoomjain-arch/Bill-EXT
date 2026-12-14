@@ -1,22 +1,18 @@
 """
-Universal pipeline Lambda (container image): any-format supplier bill PDF -> header, line items, extras, checks.
+Bill reader: any-format supplier bill PDF -> header, taxes, line items, extras, checks.
 
-All pages rendered at up to 200 dpi -> PP-OCRv6 medium on ONNX Runtime -> OCR as lines with x/y ->
-one Qwen3 32B call on Bedrock -> company config swap -> arithmetic checks. Same code that Phase 0 scored
-(universal/extract.py).
+All pages rendered at up to 200 dpi -> PaddleOCR -> OCR as lines with x/y -> one Qwen3 32B call on Bedrock
+-> company config swap -> arithmetic checks (universal/extract.py, the code Phase 0 scores).
 
-Triggered by S3 when a bill is uploaded to   uploads/<job_id>.pdf
-Writes the result (or the error) to          results/<job_id>.json
-    {"job_id", "status": "done", "result": {header, line_items, extra, checks, pages, timings, llm}}
+Run by the EC2 worker (container/ec2/worker.py) for each bill in the queue: handle_upload() reads
+uploads/<job_id>.pdf and writes results/<job_id>.json:
+    {"job_id", "status": "done", "result": {header, taxes, line_items, extra, checks, pages, timings, llm}}
     {"job_id", "status": "error", "error": "..."}
-
-Direct invocation for local testing:  {"pdf_b64": "..."}  -> result dict, no S3
+process(pdf_bytes) does the same without S3 (scripts/mock_api.py --real).
 """
-import base64
 import json
 import os
 import time
-from urllib.parse import unquote_plus
 
 from universal.extract import (MAX_DPI, MODEL_ID, apply_company_config, bill_text, build_prompt, call_qwen,
                                checks, ocr_paddle, pages, parse_known)
@@ -61,7 +57,7 @@ def process(data, context=None):
     timings = {"render_s": round(time.time() - t, 1), "ocr_s_per_page": []}
     ocr_pages = []
     for i, img in enumerate(imgs, 1):
-        # A Lambda killed at its timeout writes no result and the page would poll forever: stop early instead.
+        # stop before the 900 s budget (worker Deadline) runs out, so an error result is still written
         last = timings["ocr_s_per_page"][-1] if timings["ocr_s_per_page"] else 0
         if context and context.get_remaining_time_in_millis() < last * 1200 + RESERVE_MS:
             raise TimeoutError(f"Out of time before page {i} of {len(imgs)} "
@@ -105,9 +101,3 @@ def handle_upload(bucket, key, context=None):
           f"timings {body.get('result', {}).get('timings')}")
     return body
 
-
-def handler(event, context=None):
-    if "pdf_b64" in event:
-        return process(base64.b64decode(event["pdf_b64"]), context)
-    return [handle_upload(r["s3"]["bucket"]["name"], unquote_plus(r["s3"]["object"]["key"]), context)
-            for r in event.get("Records", [])]

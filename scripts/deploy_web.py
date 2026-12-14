@@ -1,7 +1,7 @@
 """
 Deploy web/ to Amplify Hosting (manual zip deployment, no git connection).
 
-    python scripts/deploy_web.py <universal pipeline api url> [amplify app id]
+    python scripts/deploy_web.py <EC2 pipeline api url> [amplify app id]
 
 Without an app id, an Amplify app "bill-ocr-demo" with branch "main" is created (or reused).
 AWS account / profile / region come from the environment (see scripts/aws_env.py).

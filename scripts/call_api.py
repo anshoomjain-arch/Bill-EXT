@@ -1,6 +1,6 @@
 import json, os, sys, time, requests
 
-API = os.environ.get("BILL_API", "https://k8tuyvbyy5.execute-api.ap-southeast-2.amazonaws.com")   # Lambda; EC2: https://t2puhqxtoj.execute-api.ap-southeast-2.amazonaws.com
+API = os.environ.get("BILL_API", "https://t2puhqxtoj.execute-api.ap-southeast-2.amazonaws.com")   # EC2 pipeline API
 
 # 1. create job
 job = requests.post(f"{API}/jobs", json={"content_type": "application/pdf"}).json()
