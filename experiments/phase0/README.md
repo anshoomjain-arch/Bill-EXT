@@ -36,19 +36,15 @@ so expect lower scores on unseen suppliers; test on new bills before claiming ac
     PHASE0_PROMPT=v2 python experiments/phase0/phase0.py extract --runs 3 paddle200-lines
     PHASE0_PROMPT=v2 PHASE0_KNOWN_CUSTOMERS="<name>|<vat>" python experiments/phase0/phase0.py score
 
-## Next: universal pipeline on AWS (stack `bill-ocr-universal`)
+## On AWS (now: EC2 stack `bill-ocr-ec2`, see the main README)
 
-The scored code now lives in `universal/extract.py` (this script imports it). Lambda handler:
-`container/universal/app.py`. It reads every page of a PDF at up to 200 dpi, makes one Qwen3 32B call,
+The scored code now lives in `universal/extract.py` (this script imports it). Bill reader:
+`container/universal/app.py`, run by the EC2 worker. It reads every page of a PDF at up to 200 dpi, makes one Qwen3 32B call,
 applies the company config (`KnownCustomers` stack parameter, set in git-ignored `samconfig.toml`) and
 runs the checks. If the 900 s limit is near, it stops before the next page and writes an error with the
 per-page OCR time, so a too-slow page shows up as an error, not as a job that never finishes.
 
-    aws ecr create-repository --repository-name billocrdemo-universal   # + keep-2 lifecycle, see README
-    python scripts/copy_models.py
-    sam build --config-env universal && sam deploy --config-env universal
-
-### Lambda result (2026-12-09, stack bill-ocr-universal, 3008 MB)
+### Lambda result (2026-12-09, former stack bill-ocr-universal, 3008 MB; removed 2026-12-14 for EC2)
 
 Full-size 200 dpi detection ran out of memory; detection now runs on a copy capped at 1280 px
 (text still read at 200 dpi). After two general fixes from the first Lambda run (company config fills
@@ -63,5 +59,4 @@ our name as customer when the bill text names us; opening balance = the amount c
 
 One run per bill. Same caveat as above: the rules were tuned on these 4 bills.
 
-    python experiments/phase0/lambda_test.py <ApiUrl>
-    PHASE0_PROMPT=lambda PHASE0_KNOWN_CUSTOMERS="<name>|<vat>" python experiments/phase0/phase0.py score
+(Measured with `lambda_test.py`, removed with the Lambda stack; it is in git history.)
