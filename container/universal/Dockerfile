@@ -1,6 +1,6 @@
 # Universal pipeline image: any-format bill PDF -> PP-OCRv6 medium on ONNX Runtime (RapidOCR) -> Qwen3 32B.
 # No PaddlePaddle: ~10x faster OCR on CPU and a much smaller image. Build from the repo root:
-#   docker build -f container/universal/Dockerfile -t bill-ocr-universal .
+#   docker build -f container/universal/Dockerfile -t bill-reader .
 # Rollback to PaddleOCR: container/universal/Dockerfile.paddle (and ocr_paddle in app.py).
 FROM python:3.11.9-slim-bookworm
 

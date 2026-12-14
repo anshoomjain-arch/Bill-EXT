@@ -1,7 +1,7 @@
 # Universal pipeline image: any-format bill PDF -> PaddleOCR at 200 dpi -> Qwen3 32B (universal/).
 # Build from the repo root (models must be copied first):
 #   python scripts/copy_models.py
-#   docker build -f container/universal/Dockerfile -t bill-ocr-universal .
+#   docker build -f container/universal/Dockerfile -t bill-reader .
 # First layers are identical to container/qwen/Dockerfile so Docker reuses the heavy Paddle layer.
 FROM python:3.11.9-slim-bookworm
 
