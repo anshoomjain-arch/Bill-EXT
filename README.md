@@ -40,12 +40,14 @@ S3 uploads/ --(event)--> SQS queue --> EC2 worker (container/ec2/worker.py, in D
                                          -> S3 health/worker.json every 30 s (heartbeat)
 ```
 
-- **Turning on/off.** The instance bills per second while running. Bills uploaded while it is off wait
-  in the queue (1 day) and are read once it runs (about 30 s after it shows "running").
+- **Turning on/off.** The instance bills per second while running. Turn it on before uploading: a bill
+  uploaded while it is off is failed by the first service check (1 min after upload).
 - **Service checks.** `GET /worker?job=` checks EC2 state, the upload in S3, the queue counters, the
   worker heartbeat and Qwen (a 1-token call, cached 5 min). The page shows a small "please wait" notice,
   or a pop-up naming the problem (EC2 off, worker not running / crashed / stuck, bill not queued, Qwen
-  down). EC2 off shows at once with a Turn on button; other problems must repeat on two checks.
+  down). EC2 off counts at once; other problems must repeat on two checks. A confirmed problem **fails the
+  bill** (`POST /jobs/{id}/fail`): error result written, PDF deleted, pop-up names the problem (with Turn on
+  when EC2 is off). The worker skips queue messages whose PDF is gone, so a failed bill is never read later.
 - **Company config** (`KnownCustomers`, `Name|VAT;Name|VAT`): the companies whose bills are processed.
   If Qwen puts one of them in the supplier slot, supplier and customer are swapped. Stored in SSM
   (`/bill-ocr-ec2/known-customers`), read by the worker at start.
@@ -133,7 +135,8 @@ Only `worker.py` changed? Copy it to `ec2test/` (4.1) and run the same command w
 ### 4.3 Web page
 
 ```bash
-python scripts/deploy_web.py https://t2puhqxtoj.execute-api.ap-southeast-2.amazonaws.com d16jwp4thgf3h
+BILL_AWS_ACCOUNT=182243447281 AWS_PROFILE=bill-ext \
+  python scripts/deploy_web.py https://t2puhqxtoj.execute-api.ap-southeast-2.amazonaws.com d16jwp4thgf3h
 ```
 
 ## 5. Things that will bite you
