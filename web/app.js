@@ -121,11 +121,12 @@
   $("worker-stop").addEventListener("click", () => worker("stop"));
   worker();
 
-  // Service checks while a bill is read: 1 min after upload, then every 30 s. Problems open a pop-up; when all is
-  // well only a small notice shows.
+  // Service checks while a bill is read: 1 min after upload, then every 30 s. When all is well only a small notice
+  // shows. A confirmed problem fails the job (POST /jobs/{id}/fail: the bill is dropped, not kept waiting in the
+  // queue) and opens a pop-up naming it.
   const health = (() => {
     const dlg = $("health");
-    let timers = [], seen = "", shown = "", dismissed = "", noticed = false;
+    let timers = [], seen = "", noticed = false;
     const notice = (text) => { $("notice").textContent = text; $("notice").hidden = false; };
     const close = () => { if (dlg.open) dlg.close(); };
     async function check(jobId) {
@@ -140,14 +141,20 @@
       // EC2 off is certain; other problems must show twice in a row (queue counters lag)
       const ec2Off = w.state === "stopped" || w.state === "stopping";
       if (!problems.length) {
-        seen = shown = "";
-        close();
+        seen = "";
         if (!noticed) {
           noticed = true;
           notice("Please wait, the bill is being processed. All services are running.");
         }
-      } else if ((ec2Off || key === seen) && key !== shown && key !== dismissed) {
-        shown = key;
+      } else if (ec2Off || key === seen) {
+        try {
+          await call("POST", `/jobs/${jobId}/fail`, { error: problems.join("; ") });
+        } catch (err) {
+          if (err.status !== 409) { seen = key; return; }   // 409: it has a result already; else retry next check
+        }
+        stop();                               // the job is over: the poll picks up the error result
+        $("notice").hidden = true;
+        $("health-note").textContent = "This bill was stopped and will not be read. Fix the problem, then upload it again.";
         const ul = $("health-problems");
         ul.textContent = "";
         problems.forEach((p) => { const li = document.createElement("li"); li.textContent = p; ul.appendChild(li); });
@@ -157,19 +164,19 @@
       }
       seen = key;
     }
-    $("health-close").addEventListener("click", () => { dismissed = shown; close(); });
+    $("health-close").addEventListener("click", close);
     $("health-start").addEventListener("click", () => {
       worker("start");
       $("health-start").disabled = true;
-      $("health-note").textContent = "Turning on. The bill is read about 1 minute after the reader is running.";
+      $("health-note").textContent = "Turning on. Upload the bill again once the reader shows \"running\".";
     });
-    function stop() { timers.forEach(clearTimeout); timers.forEach(clearInterval); timers = []; close(); }
+    function stop() { timers.forEach(clearTimeout); timers.forEach(clearInterval); timers = []; }
     function watch(jobId) {
       stop();
-      seen = shown = dismissed = "";
+      close();
+      seen = "";
       noticed = false;
       $("notice").hidden = true;
-      $("health-note").textContent = "Your bill is saved and will be read as soon as this is fixed. Keep this page open.";
       timers.push(setTimeout(() => {
         check(jobId);
         timers.push(setInterval(() => check(jobId), HEALTH_EVERY_MS));

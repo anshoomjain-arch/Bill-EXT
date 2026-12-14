@@ -8,6 +8,8 @@ POST /jobs              {"content_type": "application/pdf"}
 GET  /jobs/{job_id}
     -> 200 {"job_id": ..., "status": "processing"}         until the EC2 worker finishes
     -> 200 contents of results/<job_id>.json                status "done" or "error"
+POST /jobs/{job_id}/fail  {"error": "..."}
+    -> 200 error result. The page's service checks found the reader down: the bill is dropped, not kept waiting.
 GET  /worker[?job=<job_id>]  -> 200 {"state": ...}; with job also {"services": {...}, "problems": [...]}
 POST /worker/start|stop      -> 200 {"state": ...}
 """
@@ -193,6 +195,26 @@ def create_job(event):
     return response(201, {"job_id": job_id, "upload": upload})
 
 
+def fail_job(job_id, event):
+    """The page's checks confirmed a failed service: end the job now. The error result stops the page waiting and
+    the PDF is deleted, so the bill no longer counts as active and the worker skips it if it starts later."""
+    if not JOB_ID.fullmatch(job_id or ""):
+        return response(404, {"error": "Unknown job"})
+    if result_exists(job_id):
+        return response(409, {"error": "The bill already has a result"})
+    try:
+        reason = str(json.loads(event.get("body") or "{}").get("error") or "")[:500].strip().rstrip(".")
+    except (json.JSONDecodeError, AttributeError):
+        reason = ""
+    body = {"job_id": job_id, "status": "error",
+            "error": f"{reason or 'The bill reader failed'}. The bill was not kept: upload it again once this is fixed."}
+    s3().put_object(Bucket=BUCKET, Key=f"results/{job_id}.json", Body=json.dumps(body).encode(),
+                    ContentType="application/json")
+    for o in s3().list_objects_v2(Bucket=BUCKET, Prefix=f"uploads/{job_id}.").get("Contents", []):
+        s3().delete_object(Bucket=BUCKET, Key=o["Key"])
+    return response(200, body)
+
+
 def upload_is_stale(job_id):
     """Upload older than the reader's longest run (15 min) and still no result."""
     ups = s3().list_objects_v2(Bucket=BUCKET, Prefix=f"uploads/{job_id}.").get("Contents", [])
@@ -220,6 +242,8 @@ def handler(event, context=None):
         return create_job(event)
     if route == "GET /jobs/{job_id}":
         return get_job((event.get("pathParameters") or {}).get("job_id"))
+    if route == "POST /jobs/{job_id}/fail":
+        return fail_job((event.get("pathParameters") or {}).get("job_id"), event)
     if route == "GET /worker":
         return worker(job_id=(event.get("queryStringParameters") or {}).get("job"))
     if route == "POST /worker/{action}":

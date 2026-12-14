@@ -117,14 +117,18 @@ def test_service_checks_while_reading(page, monkeypatch, worker, popup, notice):
     page.add_init_script("window.BILL_HEALTH_FIRST_MS = 100; window.BILL_HEALTH_EVERY_MS = 300;")
     page.reload()
     upload(page)
-    if popup:
+    if popup:                                       # a failed service fails the job: no waiting in the queue
         expect(page.locator("#health")).to_be_visible()
         expect(page.locator("#health-problems")).to_have_text(popup)
+        expect(page.locator("#health-note")).to_contain_text("will not be read")
         expect(page.locator("#health-start")).to_be_visible()
+        expect(page.locator("#status")).to_contain_text(popup, timeout=5000)
+        expect(page.locator("#status")).to_contain_text("upload it again")
+        page.wait_for_timeout(700)                                                 # checks stopped: pop-up stays
+        expect(page.locator("#health")).to_be_visible()
         page.click("#health-close")
         expect(page.locator("#health")).to_be_hidden()
-        page.wait_for_timeout(700)                                                 # closed stays closed
-        expect(page.locator("#health")).to_be_hidden()
+        return
     else:
         expect(page.locator("#notice")).to_contain_text(notice)
         expect(page.locator("#health")).to_be_hidden()

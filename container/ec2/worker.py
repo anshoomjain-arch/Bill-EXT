@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from urllib.parse import unquote_plus
 
 import boto3
+from botocore.exceptions import ClientError
 
 REGION = os.environ["AWS_REGION"]
 if os.environ.get("KNOWN_CUSTOMERS_PARAM"):          # set before app reads it at import
@@ -60,6 +61,17 @@ class Deadline:
         return int((self.end - time.time()) * 1000)
 
 
+def uploaded(bucket, key):
+    """False when the page's service checks already failed this bill (POST /jobs/{id}/fail deletes the PDF)."""
+    try:
+        s3.head_object(Bucket=bucket, Key=key)
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            return False
+        traceback.print_exc()          # unsure: try reading it, handle_upload writes an error result if it fails
+    return True
+
+
 def keys(message):
     """(bucket, key) pairs of an S3 event; the s3:TestEvent sent when the queue is wired has none."""
     return [(r["s3"]["bucket"]["name"], unquote_plus(r["s3"]["object"]["key"]))
@@ -74,6 +86,9 @@ def main():
                                      MaxNumberOfMessages=1).get("Messages", []):
             try:
                 for bucket, key in keys(m):
+                    if not uploaded(bucket, key):
+                        print(f"skipped {key}: failed earlier by the service checks", flush=True)
+                        continue
                     busy.update(job=app.job_id_from_key(key), since=datetime.now(timezone.utc).isoformat())
                     beat()
                     app.handle_upload(bucket, key, Deadline())   # writes the result or an error result

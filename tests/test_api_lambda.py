@@ -38,6 +38,12 @@ class FakeS3:
             raise ClientError({"Error": {"Code": "404"}}, "HeadObject")
         return {}
 
+    def put_object(self, Bucket, Key, Body, **kw):
+        self.objects[Bucket, Key] = Body
+
+    def delete_object(self, Bucket, Key):
+        self.objects.pop((Bucket, Key), None)
+
     def list_objects_v2(self, Bucket, Prefix):
         return {"Contents": [{"Key": k, "LastModified": self.modified.get(k, NOW)}
                              for b, k in self.objects if b == Bucket and k.startswith(Prefix)]}
@@ -239,3 +245,23 @@ def test_qwen_check_is_cached(monkeypatch):
     monkeypatch.setattr(api.boto3, "client", lambda name, **kw: Fake())
     monkeypatch.setattr(api, "_qwen", {"at": None, "ok": None})
     assert api.qwen_ok() and api.qwen_ok() and len(n) == 1
+
+
+def test_fail_job_drops_the_bill(fake):
+    """A confirmed failed service ends the job: error result written, PDF deleted, no longer counted as active."""
+    jid = "a" * 32
+    fake.objects["bills-bucket", f"uploads/{jid}.pdf"] = b"%PDF"
+    r = api.handler({"routeKey": "POST /jobs/{job_id}/fail", "pathParameters": {"job_id": jid},
+                     "body": json.dumps({"error": "The EC2 reader is stopped"})})
+    assert r["statusCode"] == 200
+    assert ("bills-bucket", f"uploads/{jid}.pdf") not in fake.objects
+    code, body = call("GET /jobs/{job_id}", job_id=jid)
+    assert body["status"] == "error" and body["error"].startswith("The EC2 reader is stopped. The bill was not kept")
+    assert api.active_jobs() == 0
+    again = api.handler({"routeKey": "POST /jobs/{job_id}/fail", "pathParameters": {"job_id": jid}, "body": None})
+    assert again["statusCode"] == 409                                    # a result is never overwritten
+
+
+@pytest.mark.parametrize("jid", ["../x", "a" * 31])
+def test_fail_job_rejects_bad_ids(fake, jid):
+    assert api.handler({"routeKey": "POST /jobs/{job_id}/fail", "pathParameters": {"job_id": jid}})["statusCode"] == 404

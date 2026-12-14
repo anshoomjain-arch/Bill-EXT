@@ -73,6 +73,9 @@ Resources:
                 Resource:
                   - !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}/results/*"
                   - !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}/health/*"   # worker heartbeat
+              - Effect: Allow   # a missing PDF (bill failed by the page) reads as 404, not 403
+                Action: s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${AWS::StackName}-bills-${AWS::AccountId}"
               - Effect: Allow
                 Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
                 Resource: !GetAtt JobQueue.Arn
@@ -207,6 +210,11 @@ Resources:
         - Statement:
             - Effect: Allow
               Action: s3:PutObject
+              Resource:
+                - !Sub "${JobsBucket.Arn}/uploads/*"
+                - !Sub "${JobsBucket.Arn}/results/*"   # POST /jobs/{id}/fail writes the error result
+            - Effect: Allow
+              Action: s3:DeleteObject                  # ... and deletes the PDF
               Resource: !Sub "${JobsBucket.Arn}/uploads/*"
             - Effect: Allow
               Action: s3:GetObject
@@ -237,6 +245,9 @@ Resources:
         GetJob:
           Type: HttpApi
           Properties: {ApiId: !Ref HttpApi, Method: GET, Path: "/jobs/{job_id}"}
+        FailJob:
+          Type: HttpApi
+          Properties: {ApiId: !Ref HttpApi, Method: POST, Path: "/jobs/{job_id}/fail"}
         GetWorker:
           Type: HttpApi
           Properties: {ApiId: !Ref HttpApi, Method: GET, Path: /worker}

@@ -90,6 +90,14 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(201, {"job_id": job_id, "upload": {
                 "url": f"http://{self.headers['Host']}/mock-s3",
                 "fields": {"key": f"uploads/{job_id}.pdf", "Content-Type": ct, "policy": "mock"}}})
+        if self.path.startswith("/jobs/") and self.path.endswith("/fail"):
+            job = jobs.get(self.path.split("/")[2])
+            if not job:
+                return self.send_json(404, {"error": "Unknown job"})
+            reason = json.loads(body or b"{}").get("error") or "The bill reader failed"   # same text as api/app.py
+            job["failed"] = {"status": "error",
+                             "error": f"{reason}. The bill was not kept: upload it again once this is fixed."}
+            return self.send_json(200, job["failed"])
         if self.path == "/mock-s3":
             msg = BytesParser(policy=HTTP).parsebytes(
                 b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
@@ -112,6 +120,8 @@ class Handler(SimpleHTTPRequestHandler):
             if not job:
                 return self.send_json(404, {"error": "Unknown job"})
             job["polls"] += 1
+            if job.get("failed"):
+                return self.send_json(200, job["failed"])
             if job["result"] is None or job["polls"] <= PROCESSING_POLLS:
                 return self.send_json(200, {"status": "processing"})
             return self.send_json(200, job["result"])
