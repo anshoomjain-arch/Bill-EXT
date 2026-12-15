@@ -155,6 +155,25 @@ BILL_AWS_ACCOUNT=182243447281 AWS_PROFILE=bill-ext \
 Lambda, PaddleOCR took 50-115 s per page; on EC2 m7i-flex.large 28-66 s. ONNX Runtime was slower on
 2 vCPU (recognition dominates) and only pays off on multi-core machines.
 
+## Monitoring (CloudWatch, free tier only)
+
+Everything is in `template-ec2.yaml` (section "CloudWatch") and `scripts/ec2_worker_setup.sh`:
+
+| What | Where | Free-tier use |
+|---|---|---|
+| Dashboard `bill-ocr-ec2` | CloudWatch → Dashboards: alarms, EC2 CPU/memory/disk, worker errors, queue, API function, API Gateway, Qwen calls/tokens, page, S3 size | 1 of 3 dashboards |
+| Worker logs | Log group `/bill-ocr-ec2/worker` (7 days); `docker logs billworker` still works on the instance | small part of 5 GB/month |
+| API logs | Log group `/aws/lambda/bill-ocr-ec2-ApiFunction-…` (7 days) | as above |
+| Agent metrics | CloudWatch agent on EC2, config in SSM `AmazonCloudWatch-bill-ocr-ec2`: memory and root disk, every 5 min | 2 of 10 custom metrics |
+| Worker errors | Metric filter on the worker logs (`failed:` or `Traceback`) → `BillOcr/WorkerErrors` | 1 of 10 custom metrics |
+| 9 alarms | API errors, API 5xx, bill stuck in queue > 16 min, EC2 status check, **EC2 idle 30 min → turns EC2 off**, memory > 90%, disk > 85%, worker errors, page 5xx | 9 of 10 alarms |
+
+No alarm sends email (no SNS topic). To add email: create an SNS topic with an email subscription and add
+its ARN to each alarm's `AlarmActions`. Deliberately not used (paid, or would store bill text): EC2 detailed
+monitoring, S3 request metrics, Bedrock invocation logging, anomaly detection, Logs Insights queries in the
+dashboard, Application Insights (removed 2026-12-15: its alarms, OpsCenter and agent config exceeded the free
+tier).
+
 ## 6. Cost, security and data retention
 
 - **Cost.** EC2 m7i-flex.large while running (free-tier credits on this account), EBS 30 GB, ECR images,

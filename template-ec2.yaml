@@ -21,6 +21,10 @@ Parameters:
     Type: String
     Default: paddle-generic-ed7535a
     Description: image in billocrdemo-bench the worker runs (built from container/universal/Dockerfile.paddle-code)
+  AmplifyAppId:
+    Type: String
+    Default: d16jwp4thgf3h
+    Description: Amplify app of the web page (only for the CloudWatch dashboard)
   LatestAmi:
     # Pinned on purpose: "latest AL2023" re-resolves on every deploy, and a new AMI makes CloudFormation
     # replace (terminate) the instance. Change this only when replacing the instance is intended.
@@ -81,7 +85,16 @@ Resources:
                 Resource: !GetAtt JobQueue.Arn
               - Effect: Allow
                 Action: ssm:GetParameter
-                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/known-customers"
+                Resource:
+                  - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/known-customers"
+                  - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/AmazonCloudWatch-${AWS::StackName}"
+              - Effect: Allow   # worker container logs (Docker awslogs driver)
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt WorkerLogs.Arn
+              - Effect: Allow   # CloudWatch agent: memory + disk only (AgentConfig)
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition: {StringEquals: {cloudwatch:namespace: CWAgent}}
 
   Profile:
     Type: AWS::IAM::InstanceProfile
@@ -260,6 +273,210 @@ Resources:
     Properties:
       LogGroupName: !Sub "/aws/lambda/${ApiFunction}"
       RetentionInDays: 7
+
+  # ------------------------------------------------------------------ CloudWatch, kept inside the always-free tier:
+  # 3 custom metrics (of 10), 9 alarms (of 10), 1 dashboard (of 3), small logs (of 5 GB/month). No alarm sends
+  # notifications (no SNS); ReaderIdle stops the instance. Not used on purpose (paid): EC2 detailed monitoring,
+  # S3 request metrics, Bedrock invocation logging (would store bill text), anomaly detection, Insights queries.
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/${AWS::StackName}/worker"   # scripts/ec2_worker_setup.sh: docker --log-driver awslogs
+      RetentionInDays: 7
+
+  WorkerErrorsFilter:   # "job <id> failed: ..." (reader error) or a Python traceback in the worker
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref WorkerLogs
+      FilterPattern: '?"failed:" ?Traceback'
+      MetricTransformations:
+        - {MetricNamespace: BillOcr, MetricName: WorkerErrors, MetricValue: "1"}
+
+  AgentConfig:   # CloudWatch agent on the instance (installed by ec2_worker_setup.sh): 2 series only
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "AmazonCloudWatch-${AWS::StackName}"
+      Type: String
+      Value: |
+        {"agent": {"metrics_collection_interval": 300},
+         "metrics": {"append_dimensions": {"InstanceId": "${aws:InstanceId}"},
+                     "metrics_collected": {
+                       "mem": {"measurement": ["mem_used_percent"]},
+                       "disk": {"measurement": ["used_percent"], "resources": ["/"], "drop_device": true,
+                                "ignore_file_system_types": ["sysfs", "devtmpfs", "tmpfs", "overlay"]}}}}
+
+  ApiErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-api-errors"
+      AlarmDescription: The API function failed (see its log group)
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref ApiFunction}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-api-5xx"
+      AlarmDescription: The API answered with server errors
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions: [{Name: ApiId, Value: !Ref HttpApi}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  QueueStuckAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-bill-stuck-in-queue"
+      AlarmDescription: A bill has waited longer than one bill's budget (16 min) in the queue
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions: [{Name: QueueName, Value: !GetAtt JobQueue.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 960
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  ReaderStatusAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-reader-status-check"
+      AlarmDescription: The EC2 reader failed an AWS status check (hardware or OS not reachable)
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed
+      Dimensions: [{Name: InstanceId, Value: !Ref Instance}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  ReaderIdleAlarm:   # reading a bill keeps the CPU busy; an idle worker uses ~1%
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-reader-idle-auto-stop"
+      AlarmDescription: The EC2 reader was idle for 30 minutes, so it is turned off to save cost
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions: [{Name: InstanceId, Value: !Ref Instance}]
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 6
+      Threshold: 3
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Sub "arn:aws:automate:${AWS::Region}:ec2:stop"]
+
+  ReaderMemoryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-reader-memory"
+      AlarmDescription: The EC2 reader used over 90% of its memory (OCR may be killed)
+      Namespace: CWAgent
+      MetricName: mem_used_percent
+      Dimensions: [{Name: InstanceId, Value: !Ref Instance}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 90
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  ReaderDiskAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-reader-disk"
+      AlarmDescription: The EC2 reader's disk is over 85% full (Docker images)
+      Namespace: CWAgent
+      MetricName: disk_used_percent
+      Dimensions:
+        - {Name: InstanceId, Value: !Ref Instance}
+        - {Name: path, Value: /}
+        - {Name: fstype, Value: xfs}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 85
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  WorkerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-worker-errors"
+      AlarmDescription: The worker logged a failed bill or a traceback (see log group /bill-ocr-ec2/worker)
+      Namespace: BillOcr
+      MetricName: WorkerErrors
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  PageErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-page-5xx"
+      AlarmDescription: The web page (Amplify Hosting) answered with server errors
+      Namespace: AWS/AmplifyHosting
+      MetricName: 5xxErrors
+      Dimensions: [{Name: App, Value: !Ref AmplifyAppId}]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Ref AWS::StackName
+      DashboardBody: !Sub
+        - |
+          {"widgets": [
+           {"type":"alarm","x":0,"y":0,"width":24,"height":3,"properties":{"title":"Alarms (no notifications; reader-idle turns EC2 off)","alarms":[
+             "${ApiErrorsAlarm.Arn}","${Api5xxAlarm.Arn}","${QueueStuckAlarm.Arn}","${ReaderStatusAlarm.Arn}","${ReaderIdleAlarm.Arn}",
+             "${ReaderMemoryAlarm.Arn}","${ReaderDiskAlarm.Arn}","${WorkerErrorsAlarm.Arn}","${PageErrorsAlarm.Arn}"]}},
+           {"type":"metric","x":0,"y":3,"width":8,"height":6,"properties":{"title":"EC2 reader: CPU % and status checks","region":"${AWS::Region}","stat":"Average","period":300,
+             "metrics":[["AWS/EC2","CPUUtilization","InstanceId","${Instance}"],[".","StatusCheckFailed",".",".",{"stat":"Maximum","yAxis":"right"}]]}},
+           {"type":"metric","x":8,"y":3,"width":8,"height":6,"properties":{"title":"EC2 reader: memory and disk %","region":"${AWS::Region}","stat":"Maximum","period":300,
+             "metrics":[["CWAgent","mem_used_percent","InstanceId","${Instance}"],["CWAgent","disk_used_percent","InstanceId","${Instance}","path","/","fstype","xfs"]]}},
+           {"type":"metric","x":16,"y":3,"width":8,"height":6,"properties":{"title":"Worker errors (from its logs)","region":"${AWS::Region}","stat":"Sum","period":300,
+             "metrics":[["BillOcr","WorkerErrors"]]}},
+           {"type":"metric","x":0,"y":9,"width":8,"height":6,"properties":{"title":"Queue: bills waiting / being read / oldest age (s)","region":"${AWS::Region}","stat":"Maximum","period":300,
+             "metrics":[["AWS/SQS","ApproximateNumberOfMessagesVisible","QueueName","${QueueName}"],[".","ApproximateNumberOfMessagesNotVisible",".","."],[".","ApproximateAgeOfOldestMessage",".",".",{"yAxis":"right"}]]}},
+           {"type":"metric","x":8,"y":9,"width":8,"height":6,"properties":{"title":"API function: calls, errors, duration (ms)","region":"${AWS::Region}","stat":"Sum","period":300,
+             "metrics":[["AWS/Lambda","Invocations","FunctionName","${ApiFunction}"],[".","Errors",".","."],[".","Throttles",".","."],[".","Duration",".",".",{"stat":"Average","yAxis":"right"}]]}},
+           {"type":"metric","x":16,"y":9,"width":8,"height":6,"properties":{"title":"API Gateway: requests, 4xx, 5xx, latency (ms)","region":"${AWS::Region}","stat":"Sum","period":300,
+             "metrics":[["AWS/ApiGateway","Count","ApiId","${HttpApi}"],[".","4xx",".","."],[".","5xx",".","."],[".","Latency",".",".",{"stat":"Average","yAxis":"right"}]]}},
+           {"type":"metric","x":0,"y":15,"width":8,"height":6,"properties":{"title":"Qwen3 32B (Bedrock): calls, errors, latency (ms)","region":"${AWS::Region}","stat":"Sum","period":300,
+             "metrics":[["AWS/Bedrock","Invocations","ModelId","qwen.qwen3-32b-v1:0"],[".","InvocationClientErrors",".","."],[".","InvocationServerErrors",".","."],[".","InvocationThrottles",".","."],[".","InvocationLatency",".",".",{"stat":"Average","yAxis":"right"}]]}},
+           {"type":"metric","x":8,"y":15,"width":8,"height":6,"properties":{"title":"Qwen3 32B tokens","region":"${AWS::Region}","stat":"Sum","period":300,
+             "metrics":[["AWS/Bedrock","InputTokenCount","ModelId","qwen.qwen3-32b-v1:0"],[".","OutputTokenCount",".","."]]}},
+           {"type":"metric","x":16,"y":15,"width":8,"height":6,"properties":{"title":"Web page (Amplify): requests and errors","region":"${AWS::Region}","stat":"Sum","period":300,
+             "metrics":[["AWS/AmplifyHosting","Requests","App","${AmplifyAppId}"],[".","4xxErrors",".","."],[".","5xxErrors",".","."]]}},
+           {"type":"metric","x":0,"y":21,"width":12,"height":6,"properties":{"title":"S3 bucket: size (bytes) and objects (daily)","region":"${AWS::Region}","stat":"Average","period":86400,
+             "metrics":[["AWS/S3","BucketSizeBytes","BucketName","${JobsBucket}","StorageType","StandardStorage"],[".","NumberOfObjects",".",".","StorageType","AllStorageTypes",{"yAxis":"right"}]]}},
+           {"type":"metric","x":12,"y":21,"width":12,"height":6,"properties":{"title":"EC2 reader: network bytes","region":"${AWS::Region}","stat":"Sum","period":300,
+             "metrics":[["AWS/EC2","NetworkIn","InstanceId","${Instance}"],[".","NetworkOut",".","."]]}}
+          ]}
+        - QueueName: !GetAtt JobQueue.QueueName
 
 Outputs:
   ApiUrl:

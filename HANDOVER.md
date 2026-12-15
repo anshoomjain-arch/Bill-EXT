@@ -27,6 +27,7 @@ South African tower-site invoices.
 | Company config | SSM parameter `/bill-ocr-ec2/known-customers` (value also in git-ignored `samconfig.toml`) |
 | Worker image | ECR `billocrdemo-bench:paddle-generic-ed7535a` |
 | LLM | Qwen3 32B on Amazon Bedrock, `qwen.qwen3-32b-v1:0` (one call per bill) |
+| Monitoring | CloudWatch dashboard `bill-ocr-ec2`, worker logs `/bill-ocr-ec2/worker` |
 | Git | branch `universal-phase0` of `github.com/anshoomjain-arch/Bill-EXT` |
 
 **Account constraints that shaped the design:** Free Tier plan (only some instance types allowed); Lambda
@@ -83,7 +84,7 @@ second while running. After "running" the worker needs ~30 s before it reads bil
 | **Bedrock** | Qwen3 32B | Turns OCR text into JSON | CloudWatch metrics `AWS/Bedrock` (invocation logging off: it would store bill text) |
 | **IAM** | 2 roles in the stack | Worker role (S3/SQS/SSM/Bedrock/ECR pull) and API role (S3/EC2/SQS/Bedrock) | IAM console |
 | **CloudFormation** | `bill-ocr-ec2` | Creates and updates everything above except Amplify | Stack → Events / Change sets |
-| **CloudWatch** | log group, agent metrics | API logs; the CloudWatch agent on EC2 (installed by hand, outside the stack) sends CPU/memory/disk metrics | CloudWatch → Metrics → CWAgent |
+| **CloudWatch** | dashboard `bill-ocr-ec2`, 9 alarms, 2 log groups, agent | Free-tier monitoring of every service; the idle alarm turns EC2 off after 30 min (README "Monitoring") | CloudWatch → Dashboards → `bill-ocr-ec2` |
 
 Also present: `aws-sam-cli-managed-default` stack and its bucket (SAM's deploy artifacts; leave them).
 
@@ -146,7 +147,8 @@ Not in git: `samples/New bills/` (the 4 real test bills and `ground_truth.json`)
 |---|---|
 | Turn the reader on/off | Page buttons. CLI: `curl -X POST <API>/worker/start` (or `/stop`) |
 | Read a bill without the page | `python scripts/call_api.py bill.pdf` (or Postman: `POST /jobs` → upload form to S3 → `GET /jobs/{id}`) |
-| See worker logs | EC2 → Connect → Session Manager → `sudo docker logs --tail 100 -f billworker` (EC2 must be on) |
+| See worker logs | CloudWatch → Log groups → `/bill-ocr-ec2/worker` (7 days), or on the instance `sudo docker logs --tail 100 -f billworker` |
+| See everything at once | CloudWatch → Dashboards → `bill-ocr-ec2` |
 | See API logs | `aws logs tail /aws/lambda/bill-ocr-ec2-ApiFunction-iywxhv9OsNiT --since 1h --follow --profile bill-ext --region ap-southeast-2` |
 | Run tests | `pytest` (52 tests, ~20 s) |
 | Deploy the stack | README 4.1: copy `worker.py` + setup script to `ec2test/`, then `sam build --config-env ec2 && sam deploy --config-env ec2`; **read the change set** |
@@ -183,7 +185,9 @@ Not in git: `samples/New bills/` (the 4 real test bills and `ground_truth.json`)
 | **Different companies (config)** | `KnownCustomers` in `samconfig.toml [ec2]` → deploy; worker reads SSM at start (restart the container) | Format `Name|VAT;Name|VAT`; never print it in logs |
 | **Keep data longer** | `LifecycleConfiguration` in `template-ec2.yaml`; log retention `RetentionInDays` | Bills contain personal and bank data |
 | **Login on the page** | Amazon Cognito + an API Gateway JWT authorizer; restrict `AllowedOrigin` from `*` | See §7: today anyone with the URL can use it |
-| **Worker logs in CloudWatch** | Docker `--log-driver awslogs` in `ec2_worker_setup.sh` + `logs:CreateLogStream/PutLogEvents` on the worker role, or a logs section in the CloudWatch agent config | Log costs; logs must not include bill text |
+| **Email alerts** | SNS topic + email subscription; add its ARN to the alarms' `AlarmActions` in `template-ec2.yaml` | Free up to 1,000 emails/month; confirm the subscription email |
+| **No auto-stop when idle** | Remove `AlarmActions` from `ReaderIdleAlarm` (or raise `EvaluationPeriods`, 6 x 5 min now) | An idle reader then runs until turned off |
+| **More monitoring** | Keep within free tier: 10 custom metrics (3 used), 10 alarms (9 used), 3 dashboards (1 used) | Each extra agent metric or metric filter is a custom metric |
 | **Back to Lambda** | Git history has `template-universal.yaml` and the Lambda handler (commit before "Remove the Lambda pipeline") | 3008 MB cap made OCR 50–115 s per page; raising it needs an AWS Support case |
 | **Another region** | Region in `samconfig.toml`, the setup script (`ap-southeast-2`, ECR URL), `README.md`; Qwen must be offered there | ECR images and SSM parameter are regional: copy them |
 
@@ -196,9 +200,9 @@ Not in git: `samples/New bills/` (the 4 real test bills and `ground_truth.json`)
 - **Accuracy evidence is small:** 4 bills, and the prompt rules were tuned on the same 4. Expect lower
   accuracy on new suppliers; build a bigger test set (add bills + `ground_truth.json` entries, run phase0).
 - **One worker, one bill at a time.** A 4-page bill can take ~4–5 minutes; a second user waits.
-- **CloudWatch agent was installed by hand** (not in the template): a replaced instance loses it. Its 57
-  custom metrics may cost ~$14/month if left running all month; trim to memory/disk if kept.
-- **Worker logs live only in Docker** on the instance (lost if the instance is replaced).
+- **Idle auto-stop:** the reader turns itself off after 30 minutes under 3% CPU. Someone who turns it on and
+  waits longer than that before uploading will find it off again.
+- **Alarms notify no one** (no email set up): check the dashboard.
 - **Base image pinned by digest** in `Dockerfile.paddle-code`: never delete that image from
   `billocrdemo-bench`; changing Python dependencies or models needs a full `Dockerfile.paddle` build.
 - **Rare race:** if a problem is confirmed at the very moment the reader finishes, the page may show the
