@@ -165,7 +165,7 @@ Everything is in `template-ec2.yaml` (section "CloudWatch") and `scripts/ec2_wor
 | Worker logs | Log group `/bill-ocr-ec2/worker` (7 days); `docker logs billworker` still works on the instance | small part of 5 GB/month |
 | API logs | Log group `/aws/lambda/bill-ocr-ec2-ApiFunction-…` (7 days) | as above |
 | Agent metrics | CloudWatch agent on EC2, config in SSM `AmazonCloudWatch-bill-ocr-ec2`: memory and root disk, every 5 min | 2 of 10 custom metrics |
-| Worker errors | Metric filter on the worker logs (`failed:` or `Traceback`) → `BillOcr/WorkerErrors` | 1 of 10 custom metrics |
+| Worker errors | Metric filters on the worker logs (`failed:`, or a Python `Traceback` but not Paddle's `C++ Traceback` printed on every EC2 stop) → `BillOcr/WorkerErrors` | 1 of 10 custom metrics |
 | 9 alarms | API errors, API 5xx, bill stuck in queue > 16 min, EC2 status check, **EC2 idle 30 min → turns EC2 off**, memory > 90%, disk > 85%, worker errors, page 5xx | 9 of 10 alarms |
 
 No alarm sends email (no SNS topic). To add email: create an SNS topic with an email subscription and add

@@ -284,11 +284,19 @@ Resources:
       LogGroupName: !Sub "/${AWS::StackName}/worker"   # scripts/ec2_worker_setup.sh: docker --log-driver awslogs
       RetentionInDays: 7
 
-  WorkerErrorsFilter:   # "job <id> failed: ..." (reader error) or a Python traceback in the worker
+  WorkerErrorsFilter:   # "job <id> failed: ..." = the reader wrote an error result
     Type: AWS::Logs::MetricFilter
     Properties:
       LogGroupName: !Ref WorkerLogs
-      FilterPattern: '?"failed:" ?Traceback'
+      FilterPattern: '"failed:"'
+      MetricTransformations:
+        - {MetricNamespace: BillOcr, MetricName: WorkerErrors, MetricValue: "1"}
+
+  WorkerTracebackFilter:   # Python tracebacks; not Paddle's "C++ Traceback" printed on every EC2 stop (SIGTERM)
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref WorkerLogs
+      FilterPattern: 'Traceback -"C++"'
       MetricTransformations:
         - {MetricNamespace: BillOcr, MetricName: WorkerErrors, MetricValue: "1"}
 
