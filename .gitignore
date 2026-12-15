@@ -11,6 +11,8 @@ output/
 
 # SAM / Docker build artefacts
 .aws-sam/
+.aws-sam-*/
+build.toml
 samconfig.toml
 
 # secrets - never commit AWS credentials
